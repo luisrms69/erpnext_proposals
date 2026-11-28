@@ -210,10 +210,10 @@ class TestRentabilidadUX(unittest.TestCase):
 		self.assertIn("Líneas con costo externo no determinado", html)
 		self.assertIn(IT_NONE, html)
 
-	# 4) MO interna: terminología "Mano de obra interna"
+	# 4) Mano de obra: terminología del Print Format (redenominada a "Mano de obra" en 84bb7de)
 	def test_labor_label(self):
 		html = self._html(self._make([IT_SVC], labor_for=IT_SVC))
-		self.assertIn("Mano de obra interna", html)
+		self.assertIn("Mano de obra", html)
 
 	# 5) Required Item: fuente del costo mostrada, sin inventar clasificación de subcontratación
 	def test_required_item_source_shown(self):

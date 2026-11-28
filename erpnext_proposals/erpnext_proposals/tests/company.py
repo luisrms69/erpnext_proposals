@@ -144,3 +144,19 @@ def get_test_price_list() -> str:
 			}
 		).insert(ignore_permissions=True)
 	return TEST_PRICE_LIST
+
+
+def get_test_uom(name: str = "_Test UOM") -> str:
+	"""Devuelve una UOM de pruebas GARANTIZADA (habilitada), creándola si falta. Determinista y portable.
+
+	Los tests NO deben asumir que exista una UOM concreta en el site: ni `Nos` (puede estar deshabilitada),
+	ni `_Test UOM` (es un *test record* de Frappe que `run-tests --app` no carga en un site fresco), ni las
+	UOM SAT que siembra `facturacion_mexico` (que **no** es dependencia de `erpnext_proposals` y por tanto no
+	está instalada en su CI). Este helper crea/ habilita la UOM indicada y la devuelve, de modo que la suite
+	es autocontenida en cualquier site (CI nuevo, dev, etc.).
+	"""
+	if not frappe.db.exists("UOM", name):
+		frappe.get_doc({"doctype": "UOM", "uom_name": name, "enabled": 1}).insert(ignore_permissions=True)
+	elif not frappe.db.get_value("UOM", name, "enabled"):
+		frappe.db.set_value("UOM", name, "enabled", 1)
+	return name
