@@ -43,11 +43,12 @@ class TestOperativeAssignee(unittest.TestCase):
 		cls._quotations = []
 		cls._projects = []
 		cls._created_settings = False
-		from erpnext_proposals.erpnext_proposals.tests.company import get_test_company
+		from erpnext_proposals.erpnext_proposals.tests.company import get_test_company, get_test_uom
 
 		cls.company = get_test_company()
 		if not cls.company:
 			raise unittest.SkipTest("No Company found on test site.")
+		get_test_uom(UOM)  # garantiza la UOM (no asume `_Test UOM`/`Nos` ni UOM de otra app)
 		cls._created_phases = ensure_test_phases()
 		cls._created_fy = ensure_current_fiscal_year()
 		cls.group_a = GROUP_A  # grupo CON regla (dedicado y distinto de GROUP_B)

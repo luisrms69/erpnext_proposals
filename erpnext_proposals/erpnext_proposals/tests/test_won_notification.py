@@ -20,6 +20,7 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_cost_center,
 	get_test_item_group,
 	get_test_price_list,
+	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -59,6 +60,7 @@ class TestWonNotification(unittest.TestCase):
 		cls._fy = ensure_current_fiscal_year()
 		cls.price_list = get_test_price_list()
 		cls.cc = get_test_cost_center(cls.company)
+		get_test_uom(UOM)  # garantiza la UOM (no asume `_Test UOM`/`Nos` ni UOM de otra app)
 		ig = get_test_item_group()
 		cg = frappe.db.get_value("Customer Group", {"is_group": 0}, "name")
 		terr = frappe.db.get_value("Territory", {}, "name")
