@@ -507,12 +507,13 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 	  del financiamiento de CAPEX.
 	- ``scope_scale``: factor de reescalado temporal del esfuerzo para la sensibilidad de duración
 	  (``D / base_D``). ``1.0`` = evaluación base.
-	- ``base_term``: plazo contractual **base** de la propuesta. En sensibilidad de duración el **total
-	  contractual** de los recurrentes (ingreso MRC y costo externo recurrente) se ancla a ``base_term`` y se
-	  **redistribuye** sobre las ocurrencias del escenario — NO se venden/compran meses adicionales, de modo
-	  que TCV, ingreso total y costo externo total **no cambian** entre escenarios; solo cambia su distribución
-	  temporal. Si es ``None`` se toma ``base_term = term`` → evaluación normal sin redistribución (base sin
-	  regresión).
+	- ``base_term``: plazo contractual **base** de la propuesta; señala que estamos en un escenario de
+	  sensibilidad cuando ``term != base_term``. El **compromiso comercial** de los recurrentes es contractual
+	  y **fijo**: conserva su número de cargos e importe por periodo en todos los escenarios (no se
+	  venden/compran meses). Lo que varía con la duración de EJECUCIÓN es el esfuerzo (reescalado temporal,
+	  horas/costo totales intactos) y las líneas distribuidas SIN compromiso explícito. Así TCV, ingreso total
+	  y costo externo total **no cambian** entre escenarios. Si es ``None`` se toma ``base_term = term`` →
+	  evaluación normal (base sin regresión).
 
 	No persiste nada y no muta ``doc`` (offsets/duraciones se escalan al vuelo dentro de ``_scope_effort``).
 	Solo lectura."""
@@ -551,14 +552,19 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 	max_labor_month = max(labor_by_month) if labor_by_month else 0
 
 	def _scenario_commitment(commitment: int) -> int:
-		"""Compromiso del escenario: en evaluación base (``term == base_term``) = compromiso de la línea; en
-		sensibilidad de duración se reescala proporcionalmente, preservando la semántica previa term/base_term
-		sin 'vender/comprar' meses extra (el total contractual se ancla vía ``rec_scale``)."""
+		"""Compromiso COMERCIAL de la línea: es **contractual y fijo**, independiente de la duración de
+		EJECUCIÓN del proyecto. En sensibilidad de duración **NO se reescala** con ``term/base_term``.
+
+		Antes se devolvía ``round(commitment * term / base_term)``: al extender la ejecución (p. ej. base 12 →
+		escenario 18) un compromiso de 12 cargos recurrentes se mostraba como 18 cargos diluidos. Eso desvirtúa
+		el compromiso comercial (el cliente contrató 12 cargos al precio mensual real, no 18 más baratos) y
+		confunde *duración de ejecución* con *compromiso contractual*. Ahora el compromiso se mantiene fijo: los
+		recurrentes conservan su número de cargos y su importe por periodo en todos los escenarios (TCV y horas
+		totales invariantes; solo varían el esfuerzo reescalado y las líneas SIN compromiso explícito que siguen
+		el horizonte del proyecto)."""
 		if not commitment:
 			return 0
-		if term == base_term or not base_term:
-			return cint(commitment)
-		return max(1, round(cint(commitment) * term / base_term))
+		return cint(commitment)
 
 	# Pre-pass: compromiso por LÍNEA de los recurrentes → el horizonte cubre el compromiso más largo
 	# (contratos mixtos 12/24/36+). NRC/CAPEX no aportan horizonte (ocurren solo en Mes 0).
@@ -936,6 +942,27 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 				).format(f"{unattributed:.2f}"),
 			}
 		)
+	# QC informativo: actividades con horas estimadas pero SIN perfil/tarifa determinada (marcador de costo
+	# DESCONOCIDO ``sin_datos``), que NO es lo mismo que un costo 0 legítimo (perfil con tarifa 0 → ``rate_source``
+	# real, p. ej. matrix/activity). Visibiliza el esfuerzo sin costear (las actividades SÍ aparecen en el
+	# listado de Mano de obra; esta advertencia explica por qué su costo es 0). Informativo: NO bloquea el workflow.
+	_undetermined = [
+		er for er in effort_rows if flt(er.get("hours")) > 0 and er.get("rate_source") == "sin_datos"
+	]
+	if _undetermined:
+		_codes = ", ".join(
+			sorted({(er.get("scope_item") or er.get("item_code") or "?") for er in _undetermined})
+		)
+		_hrs = sum(flt(er.get("hours")) for er in _undetermined)
+		warnings.append(
+			{
+				"code": "effort_without_rate",
+				"message": _(
+					"Actividades con horas estimadas pero SIN perfil o tarifa determinada "
+					"(costo DESCONOCIDO, no un 0 legítimo): {0} h en {1}. Asigna perfil/tarifa para reflejar su costo."
+				).format(f"{_hrs:.1f}", _codes),
+			}
+		)
 
 	model = {
 		"quotation": doc.name,
@@ -1106,11 +1133,14 @@ def get_duration_sensitivity(
 	los Scope Items, sin crear una segunda Quotation.
 
 	El plazo base es ``proposal_contract_term_months`` (duración económica que el cliente reconoce). En cada
-	escenario ``D`` el **total contractual recurrente** (ingreso MRC y costo externo recurrente) se **ancla al
-	plazo base y se redistribuye** (no cambia el ingreso total), el esfuerzo se **reescala temporalmente**
-	(``scope_scale = D / base_D``) y el financiamiento **re-amortiza** sobre ``D``. **TCV, ingreso total, NRC,
-	CAPEX, costo externo total, horas totales, costo total de labor y margen operativo son invariantes**; solo
-	cambian la distribución temporal, el pico h/mes y el costo financiero.
+	escenario ``D`` lo que varía es la **duración de EJECUCIÓN**, no el **compromiso contractual**: los
+	recurrentes **conservan su compromiso comercial fijo** (mismo número de cargos y mismo importe por periodo
+	que en base — un compromiso de 12 cargos NO se vuelve 18 al extender la ejecución), el esfuerzo se
+	**reescala temporalmente** (``scope_scale = D / base_D``, conservando horas y costo totales — solo cambia
+	cuándo se reconocen), las líneas distribuidas SIN compromiso explícito siguen el horizonte del proyecto, y
+	el financiamiento **re-amortiza** sobre ``D``. **TCV, ingreso total, NRC, CAPEX, costo externo total, horas
+	totales, costo total de labor y margen operativo son invariantes**; solo cambian la distribución temporal
+	del esfuerzo, el pico h/mes y el costo financiero.
 
 	``down_months`` / ``up_months``: si se omiten (``None``), la ventana se toma de la Proposal Settings de la
 	compañía (``duration_sensitivity_down_percent`` / ``_up_percent``; por defecto 33.33 % / 33.33 % del plazo
@@ -1166,6 +1196,7 @@ def get_duration_sensitivity(
 
 	scenarios = []
 	constants: dict = {}
+	_base_model = None
 	for d in targets:
 		# term = D (financiamiento + horizonte) · base_term = base_d (ancla el total contractual recurrente →
 		# TCV/ingreso/costo externo constantes) · scope_scale = D/base_d (redistribuye el esfuerzo).
@@ -1174,6 +1205,7 @@ def get_duration_sensitivity(
 		)  # `_assert_reconciled` corre por escenario
 		scenarios.append(_sensitivity_row(model, d, is_base=(d == base_d)))
 		if d == base_d:
+			_base_model = model
 			g = model["groups"]
 			constants = {
 				"hours_total": flt(model["effort_totals"]["hours"], 2),
@@ -1193,6 +1225,12 @@ def get_duration_sensitivity(
 			flt((s["peak_hours_per_month"] - base_peak) / base_peak * 100.0, 2) if base_peak else 0.0
 		)
 
+	# Presentación en MONEDA DE LA COTIZACIÓN (mismo opt-in que el resto del reporte, ADR-0024): el núcleo
+	# evalúa en moneda base; aquí se CONVIERTEN los importes al `currency` de la cotización dividiendo por el
+	# tipo de cambio nativo (horas/porcentajes/duraciones NO se tocan). Evita la inconsistencia de mostrar la
+	# sensibilidad en base (MXN) mientras el documento está en la moneda de la cotización (p. ej. USD).
+	_present_sensitivity_in_quote_currency(scenarios, constants, _base_model)
+
 	return {
 		"applicable": True,
 		"base_d": base_d,
@@ -1201,6 +1239,48 @@ def get_duration_sensitivity(
 		"scenarios": scenarios,
 		"skipped": skipped,
 	}
+
+
+# Campos monetarios de la sensibilidad (presentación): filas de escenario y constantes. Porcentajes, horas,
+# duraciones y conteos NO se convierten.
+_SENS_ROW_MONEY = (
+	"tcv",
+	"mrc_total",
+	"mrc_equiv_per_month",
+	"total_cost",
+	"financial_cost",
+	"margin_after_financing",
+)
+_SENS_CONST_MONEY = (
+	"labor_total_cost",
+	"nrc_revenue",
+	"capex_revenue",
+	"capex_acquisition_cost",
+	"financed_amount",
+)
+
+
+def _present_sensitivity_in_quote_currency(scenarios: list, constants: dict, base_model: dict | None) -> None:
+	"""Convierte **in place** los importes de la sensibilidad a la MONEDA DE LA COTIZACIÓN, con el mismo
+	criterio y factor que ``present_in_quote_currency`` (``f = 1/tipo_de_cambio_nativo``). No-op si no hay
+	moneda de cotización, es igual a la base, o no hay tipo de cambio (≠1). Solo toca campos monetarios;
+	porcentajes, horas, duraciones y conteos quedan intactos. No recalcula nada: re-expresa importes ya
+	conciliados en base (ADR-0024)."""
+	if not base_model:
+		return
+	to_base = flt(base_model.get("rate_to_base") or 0)
+	quote_currency = base_model.get("quote_currency")
+	base_currency = base_model.get("base_currency")
+	if not quote_currency or quote_currency == base_currency or not to_base or to_base == 1.0:
+		return
+	f = 1.0 / to_base
+	for s in scenarios:
+		for k in _SENS_ROW_MONEY:
+			if isinstance(s.get(k), (int, float)):
+				s[k] = flt(s[k] * f, 2)
+	for k in _SENS_CONST_MONEY:
+		if isinstance(constants.get(k), (int, float)):
+			constants[k] = flt(constants[k] * f, 2)
 
 
 def _sensitivity_row(model: dict, duration_months: int, is_base: bool) -> dict:

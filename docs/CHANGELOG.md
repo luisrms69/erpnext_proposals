@@ -2,6 +2,39 @@
 
 ## [No liberado]
 
+### Fixed — Rentabilidad Estimada: sensibilidad de duración y QC del esfuerzo
+
+Correcciones a la **Rentabilidad Estimada** y a la **sensibilidad de duración** (`economic_calendar.py`),
+sin bloques de workflow nuevos ni nuevos Scope Items/Items:
+
+- **Sensibilidad en moneda de la cotización.** Los importes de la sensibilidad de duración
+  (`get_duration_sensitivity`) se presentan en la **moneda de la cotización** con el mismo factor que el
+  resto del reporte (`present_in_quote_currency`: dividir por el tipo de cambio nativo). Antes se calculaban
+  y mostraban en moneda **base** aunque el documento estuviera en otra moneda (p. ej. USD), produciendo
+  cifras inconsistentes con el resto de la Rentabilidad. Porcentajes, horas, duraciones y conteos no se
+  convierten. Extraído a `_present_sensitivity_in_quote_currency` (helper con regresión directa).
+- **Compromiso comercial fijo vs. duración de ejecución.** La sensibilidad ahora **respeta el compromiso
+  contractual fijo de cada línea**: un recurrente con compromiso de N cargos conserva **sus N cargos y su
+  importe por periodo** en todos los escenarios (no se diluye a más cargos más baratos al extender la
+  ejecución, ni se infla al comprimirla). `_scenario_commitment` dejó de reescalar el compromiso por
+  `term/base_term`; solo varían con la duración de ejecución el **esfuerzo** (reescalado temporal, horas y
+  costo totales intactos) y las líneas distribuidas **sin** compromiso explícito (que siguen el horizonte
+  del proyecto). TCV, ingreso total, NRC, CAPEX, costo externo total, horas totales y costo de labor quedan
+  **invariantes** cuando solo cambia la distribución temporal. Validado para licenciamiento (recurrente),
+  bolsas/consultoría (one_time distribuido) y modelos mixtos.
+- **QC informativo — esfuerzo sin tarifa.** Nueva advertencia **no bloqueante** `effort_without_rate`:
+  actividades con **horas estimadas pero sin perfil/tarifa determinada** (`rate_source == "sin_datos"`),
+  distinguiendo el costo **DESCONOCIDO** de un **0 legítimo** (perfil con tarifa 0). Las actividades siguen
+  apareciendo en el listado de Mano de obra; la advertencia explica por qué su costo es 0.
+- **Print Format (`Rentabilidad Estimada`).** Encabezado corregido: la tabla de **costos** contratados por
+  periodo deja de rotularse «Ingreso contratado total» y pasa a «Costo contratado total». La tabla de
+  **Mano de obra** repite su encabezado al paginar (`thead` como grupo de encabezado) y evita el corte de
+  filas a media altura.
+
+Cobertura nueva en `tests/test_economic_calendar.py`: `test_sens_fixed_commitment_not_rescaled`,
+`test_sens_amounts_in_quote_currency`, `test_sens_quote_currency_noop_when_base`,
+`test_effort_without_rate_warning`. Suite completa 879 OK.
+
 ### Changed — Costo externo respeta la lista de compra predeterminada del Item (por Company)
 
 `resolve_external_cost` ahora honra `Item Default.default_price_list` (por Company) **con prioridad** sobre

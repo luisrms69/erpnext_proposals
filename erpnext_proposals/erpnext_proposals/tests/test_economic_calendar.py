@@ -40,6 +40,7 @@ from erpnext_proposals.erpnext_proposals.utils.economic_calendar import (
 	_labor_by_month,
 	_occurrence_periods,
 	_parse_offset_days,
+	_present_sensitivity_in_quote_currency,
 	_round_days,
 	_scope_effort,
 	_sensitivity_percents,
@@ -1035,6 +1036,125 @@ class TestEconomicCalendar(unittest.TestCase):
 		name = self._make_sensitivity_q(financing_rate=None)
 		with self.assertRaises(frappe.ValidationError):
 			get_duration_sensitivity(name, -1, 12)
+
+	def test_sens_fixed_commitment_not_rescaled(self):
+		# §4.3: el compromiso comercial recurrente es CONTRACTUAL y FIJO. base_D=36, MRC 1000/mes,
+		# compromiso 36. En un escenario de duración de EJECUCIÓN distinta (24 o 48), la línea recurrente
+		# conserva sus 36 cargos y su importe por periodo (1000) — NO se diluye a 24x1500 ni se infla a
+		# 48x750. Solo el esfuerzo se reescala en el tiempo (ver test de pico).
+		name = self._make_sensitivity_q(financing_rate=None)
+		for d in (24, 36, 48):
+			m = _evaluate_doc(frappe.get_doc("Quotation", name), term=d, scope_scale=d / 36, base_term=36)
+			mrc_lines = [ln for ln in m["groups"]["MRC"]["lines"] if ln["behavior"] == "recurring"]
+			self.assertEqual(len(mrc_lines), 1)
+			ln = mrc_lines[0]
+			self.assertEqual(ln["commitment"], 36)  # compromiso contractual intacto
+			self.assertEqual(ln["occurrences"], 36)  # mismos 36 cargos en todos los escenarios
+			self.assertAlmostEqual(ln["revenue_per_period"], 1000.0, places=2)  # importe por periodo FIJO
+			# El total contractual MRC es invariante (36 x 1000) sin importar la duración de ejecución.
+			self.assertAlmostEqual(m["groups"]["MRC"]["revenue"], 36000.0, places=2)
+
+	def test_sens_amounts_in_quote_currency(self):
+		# §4.2: los importes de la sensibilidad se presentan en la MONEDA DE LA COTIZACIÓN con el mismo factor
+		# que el resto del reporte (dividir por el tipo de cambio nativo). Horas/porcentajes/duraciones NO.
+		scenarios = [
+			{
+				"duration_months": 36,
+				"is_base": True,
+				"tcv": 486000.0,
+				"mrc_total": 36000.0,
+				"mrc_equiv_per_month": 1000.0,
+				"total_cost": 280000.0,
+				"financial_cost": 2000.0,
+				"margin_after_financing": 204000.0,
+				"margin_after_financing_pct": 42.0,
+				"peak_hours_per_month": 50.0,
+			}
+		]
+		constants = {
+			"hours_total": 1800.0,
+			"labor_total_cost": 180000.0,
+			"nrc_revenue": 50000.0,
+			"capex_revenue": 400000.0,
+			"capex_acquisition_cost": 100000.0,
+			"financed_amount": 100000.0,
+		}
+		base_model = {"base_currency": "MXN", "quote_currency": "USD", "rate_to_base": 2.0}
+		_present_sensitivity_in_quote_currency(scenarios, constants, base_model)
+		s = scenarios[0]
+		self.assertAlmostEqual(s["tcv"], 243000.0, places=2)  # 486000 / 2
+		self.assertAlmostEqual(s["mrc_total"], 18000.0, places=2)
+		self.assertAlmostEqual(s["mrc_equiv_per_month"], 500.0, places=2)
+		self.assertAlmostEqual(s["total_cost"], 140000.0, places=2)
+		self.assertAlmostEqual(s["financial_cost"], 1000.0, places=2)
+		self.assertAlmostEqual(s["margin_after_financing"], 102000.0, places=2)
+		# NO se convierten: porcentaje, horas pico, duración.
+		self.assertAlmostEqual(s["margin_after_financing_pct"], 42.0, places=2)
+		self.assertAlmostEqual(s["peak_hours_per_month"], 50.0, places=2)
+		self.assertEqual(s["duration_months"], 36)
+		# Constantes monetarias convertidas; horas no.
+		self.assertAlmostEqual(constants["labor_total_cost"], 90000.0, places=2)
+		self.assertAlmostEqual(constants["nrc_revenue"], 25000.0, places=2)
+		self.assertAlmostEqual(constants["financed_amount"], 50000.0, places=2)
+		self.assertEqual(constants["hours_total"], 1800.0)
+
+	def test_sens_quote_currency_noop_when_base(self):
+		# §4.2: sin moneda de cotización distinta a la base (o sin tipo de cambio) → no-op.
+		scenarios = [{"duration_months": 36, "tcv": 486000.0}]
+		constants = {"labor_total_cost": 180000.0}
+		_present_sensitivity_in_quote_currency(
+			scenarios, constants, {"base_currency": "MXN", "quote_currency": "MXN", "rate_to_base": 1.0}
+		)
+		self.assertEqual(scenarios[0]["tcv"], 486000.0)
+		self.assertEqual(constants["labor_total_cost"], 180000.0)
+		_present_sensitivity_in_quote_currency(scenarios, constants, None)  # sin modelo base → no-op
+		self.assertEqual(scenarios[0]["tcv"], 486000.0)
+
+	def test_effort_without_rate_warning(self):
+		# §4.7: actividad con horas estimadas pero SIN perfil/tarifa → advertencia informativa que distingue
+		# el costo DESCONOCIDO de un 0 legítimo. No bloquea.
+		self._sensitivity_rules()
+		q = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 50000)],
+			term=36,
+			scope_rows=[
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_ONE,
+					"estimated_hours": 8,
+					"designation": None,  # sin perfil → rate_source "sin_datos"
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		ev = get_economic_evaluation(q.name)
+		codes = {w["code"] for w in ev.get("warnings", [])}
+		self.assertIn("effort_without_rate", codes)
+		# Una actividad con perfil y tarifa NO dispara la advertencia.
+		q2 = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 50000)],
+			term=36,
+			scope_rows=[
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_ONE,
+					"estimated_hours": 8,
+					"designation": DESIG,  # perfil con tarifa 100
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		ev2 = get_economic_evaluation(q2.name)
+		codes2 = {w["code"] for w in ev2.get("warnings", [])}
+		self.assertNotIn("effort_without_rate", codes2)
 
 	# ── modelo rico / presentación NRC-MRC-CAPEX ─────────────────────────
 	def _full_rules(self):
