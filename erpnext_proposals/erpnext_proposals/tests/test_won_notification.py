@@ -85,7 +85,11 @@ class TestWonNotification(unittest.TestCase):
 			).insert(ignore_permissions=True)
 		# No comprable + UOM habilitada: fuerza aunque el Item ya exista de corridas previas (no abastecimiento;
 		# evita depender de 'Nos', que puede estar deshabilitada en el site de pruebas).
-		frappe.db.set_value("Item", ITEM, {"is_purchase_item": 0, "stock_uom": UOM})
+		# Overhaul NCE: behavior one_time a nivel Item → resuelve sin depender del Proposal Settings (que estas
+		# pruebas borran para los toggles del gate). Este módulo prueba la notificación, no la economía.
+		frappe.db.set_value(
+			"Item", ITEM, {"is_purchase_item": 0, "stock_uom": UOM, "proposal_economic_behavior": "one_time"}
+		)
 		if not frappe.db.exists("Proposal Template", TEMPLATE):
 			frappe.get_doc(
 				{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "t"}

@@ -115,6 +115,19 @@ def _line_amount_for_period(amount: float, period: int, occurrences: set) -> flo
 	return flt(amount) if period in occurrences else 0.0
 
 
+def _split_even(total: float, n: int) -> list:
+	"""Reparte ``total`` en ``n`` partes de 2 decimales cuya SUMA es EXACTAMENTE ``total`` (overhaul NCE:
+	distribución de un importe contractual fijo sobre el plazo sin deriva de redondeo). Las primeras n-1
+	partes son ``round(total/n, 2)`` y la última absorbe el remanente."""
+	if n <= 0:
+		return []
+	total = flt(total)
+	base = flt(total / n, 2)
+	parts = [base] * (n - 1)
+	parts.append(flt(total - base * (n - 1), 2))
+	return parts
+
+
 def _distribute_over_months(offset_days: int, duration_days: int, is_milestone, cost: float) -> dict:
 	"""**Regla ÚNICA** de distribución temporal del costo de esfuerzo (ADR-0018). Devuelve ``{mes: importe}``:
 
@@ -222,6 +235,17 @@ def _effective_commitment(row, item_code, is_frozen: bool, company, field, doc_t
 	return cint(doc_term or 0)
 
 
+def _effective_distribute(row, item_code, is_frozen: bool, company, behavior_field, dist_field) -> bool:
+	"""Indicador de distribución efectivo de una línea (overhaul NCE): usa el MATERIALIZADO en la fila si la
+	economía ya está materializada (marcador: ``behavior_field`` presente) o si está congelada; en Draft sin
+	materializar resuelve en vivo por la misma precedencia (``_distribute_for_item``)."""
+	if row.get(behavior_field) or is_frozen:
+		return bool(row.get(dist_field))
+	from erpnext_proposals.erpnext_proposals.utils.quotation import _distribute_for_item
+
+	return _distribute_for_item(item_code, company)
+
+
 # Presentación: terminología del cliente (el motor sigue usando one_time/recurring/infrastructure).
 GROUP_LABELS = {"one_time": "NRC", "recurring": "MRC", "infrastructure": "CAPEX"}
 _ITEMS_FROZEN_FIELDS = (
@@ -237,6 +261,26 @@ _REQUIRED_COMMITMENT_FIELD = "commitment_months"
 def group_label(behavior: str) -> str:
 	"""Mapea el comportamiento interno a la agrupación visible del cliente (NRC/MRC/CAPEX)."""
 	return GROUP_LABELS.get(behavior, "NRC")
+
+
+_SOURCE_LABELS = {
+	"item": "Item",
+	"company_rule": "Regla de Company",
+	"company_default": "Predeterminado de Company",
+	"inherited": "Heredado de versión previa",
+}
+
+
+def economic_source_label(source: str | None, override=0) -> str:
+	"""Etiqueta legible del ORIGEN de las condiciones económicas de una línea para «Vista previa rentabilidad»
+	(overhaul NCE). Una excepción manual se marca explícitamente; un origen vacío (documento histórico sin
+	trazabilidad) se muestra como «Histórico / no especificado» — nunca aparenta que el Item traía la
+	condición cuando provino del default de la Company."""
+	if int(override or 0):
+		return _("Excepción comercial")
+	if not source:
+		return _("Histórico / no especificado")
+	return _(_SOURCE_LABELS.get(source, source))
 
 
 def _cadence_label(interval: str | None, count: int | None) -> str:
@@ -571,31 +615,43 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		revenue_amt,
 		ext_rate,
 		ext_source,
+		source="",
+		override=0,
+		distribute=False,
 	):
 		grp = group_label(behavior)
 		step = _step_months(interval, count)
-		# Compromiso POR LÍNEA (no el plazo por-documento): acota las ocurrencias del recurrente a su TCV
-		# contratado; renovaciones quedan fuera. one_time/infrastructure ocurren solo en Mes 0.
 		sc = _scenario_commitment(commitment)
-		occ = [p for p in _occurrence_periods(behavior, step, sc) if p < horizon]
+		# Overhaul NCE: one_time DISTRIBUIDO → el importe TOTAL se reparte en partes iguales sobre el
+		# compromiso de la línea (o el plazo del documento si la línea no lo tiene), en vez de concentrarse
+		# en Mes 0. TCV intacto (Σ periodos == total). Es proyección de rentabilidad, no facturación.
+		is_distributed = behavior == "one_time" and bool(distribute)
+		if is_distributed:
+			span = sc if sc > 0 else (term if term and term > 0 else 0)
+			occ = list(range(0, max(0, min(span, horizon)))) or [0]
+		else:
+			occ = [p for p in _occurrence_periods(behavior, step, sc) if p < horizon]
 		ext_amt = flt(ext_rate) * flt(qty or 0)
-		# Sensibilidad de duración: para RECURRENTES el TOTAL contractual (ingreso MRC y costo externo
-		# recurrente) se ancla al plazo BASE y se REDISTRIBUYE sobre las ocurrencias del escenario — no se
-		# venden/compran meses adicionales. `rec_scale = ocurrencias(base_term) / ocurrencias(term)`; así
-		# `importe_por_periodo x ocurrencias(term)` = total contractual base (constante entre escenarios). En
-		# evaluación base (`term == base_term`) es 1.0 → sin cambio. NRC/CAPEX (one_time/infrastructure)
-		# ocurren una sola vez en ambos → nunca se reescalan.
+		# Sensibilidad de duración (solo recurrentes); one_time (único o distribuido) nunca se reescala.
 		rec_scale = 1.0
 		if behavior == "recurring" and term != base_term and occ:
 			base_occ = len(_occurrence_periods(behavior, step, cint(commitment)))
 			rec_scale = base_occ / len(occ) if occ else 1.0
-		eff_rev = flt(revenue_amt) * rec_scale
-		eff_ext = ext_amt * rec_scale
-		for p in occ:
-			# Importe por periodo vía la semilla de extensibilidad (hoy constante; Fase 2C podrá inyectar
-			# escalamiento/FX como función de `p` sin rediseñar el motor).
-			rev_p = _line_amount_for_period(eff_rev, p, occ)
-			ext_p = _line_amount_for_period(eff_ext, p, occ)
+		n = len(occ)
+		if is_distributed and n >= 1:
+			# Reparto redondeo-seguro: la suma de las partes == total contractual exacto.
+			rev_parts = _split_even(flt(revenue_amt), n)
+			ext_parts = _split_even(ext_amt, n)
+			eff_rev = rev_parts[0]
+			eff_ext = ext_parts[0]
+		else:
+			eff_rev = flt(revenue_amt) * rec_scale
+			eff_ext = ext_amt * rec_scale
+			rev_parts = [eff_rev] * n
+			ext_parts = [eff_ext] * n
+		for idx_p, p in enumerate(occ):
+			rev_p = rev_parts[idx_p] if idx_p < len(rev_parts) else 0.0
+			ext_p = ext_parts[idx_p] if idx_p < len(ext_parts) else 0.0
 			if rev_p:
 				periods[p]["revenue"] += rev_p
 				periods[p]["revenue_components"].append(
@@ -612,12 +668,14 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 						"amount": ext_p,
 					}
 				)
-		n = len(occ)
 		line_labor = flt(labor_by_item.get(item_code, 0.0))
-		# Totales contractuales con el importe EFECTIVO ya redistribuido: `eff_* x n` = total contractual base
-		# (invariante entre escenarios de sensibilidad; en evaluación base `eff_* == revenue_amt/ext_amt`).
-		contractual_rev = eff_rev * n
-		contractual_ext = eff_ext * n
+		# Totales contractuales: distribuido → total exacto (Σ partes); recurrente/único → eff_* x n.
+		if is_distributed:
+			contractual_rev = flt(revenue_amt)
+			contractual_ext = ext_amt
+		else:
+			contractual_rev = eff_rev * n
+			contractual_ext = eff_ext * n
 		qty_f = flt(qty) or 0.0
 		# Campos DESCRIPTIVOS para las hojas NRC/MRC/CAPEX (no alteran totales ni el cálculo):
 		# precio unitario de venta, periodos donde impacta y etiqueta legible, y si participa en la base
@@ -658,6 +716,15 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			"behavior": behavior,
 			"group": grp,
 			"cadence": _cadence_label(interval, count) if behavior == "recurring" else "—",
+			"commitment": cint(commitment),
+			# Overhaul NCE: línea one_time cuyo importe TOTAL se PROYECTA distribuido en el plazo (no Mes 0 ni
+			# recurrente que multiplica). El PF la muestra distinto (no como "pagos obligatorios").
+			"distributed": bool(is_distributed),
+			# Overhaul NCE: ORIGEN de las condiciones económicas de la línea + si fue excepción manual, para la
+			# trazabilidad en «Vista previa rentabilidad» (nunca aparentar que el Item traía la condición).
+			"economic_source": source or "",
+			"economic_override": int(override or 0),
+			"economic_source_label": economic_source_label(source, override),
 			"occurrences": n,
 			"impact_periods": list(occ),
 			"impact_label": impact_label,
@@ -723,6 +790,16 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			revenue,
 			ext_rate,
 			ext_source,
+			row.get("proposal_economic_source"),
+			row.get("proposal_economic_override"),
+			_effective_distribute(
+				row,
+				row.item_code,
+				is_frozen,
+				company,
+				"proposal_economic_behavior",
+				"proposal_distribute_over_term",
+			),
 		)
 
 	for row in doc.get("required_items") or []:
@@ -757,6 +834,11 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			0.0,
 			ext_rate,
 			ext_source,
+			row.get("economic_source"),
+			row.get("economic_override"),
+			_effective_distribute(
+				row, row.item, is_frozen, company, "economic_behavior", "distribute_over_term"
+			),
 		)
 
 	# Costo laboral por periodo + trazabilidad: usa el reparto YA calculado por _scope_effort (fuente única).

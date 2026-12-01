@@ -17,6 +17,7 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_cost_center,
 	get_test_item_group,
 	get_test_price_list,
+	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -78,8 +79,7 @@ class TestRentabilidadUX(unittest.TestCase):
 		terr = frappe.db.get_value("Territory", {"is_group": 0}, "name") or frappe.db.get_value(
 			"Territory", {}, "name"
 		)
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
+		get_test_uom("Nos")  # garantiza la UOM HABILITADA (autocontenido; no depende del orden de la suite)
 		if not frappe.db.exists("Customer", "_RUX Customer"):
 			frappe.get_doc(
 				{

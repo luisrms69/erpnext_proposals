@@ -11,7 +11,8 @@
   "economic_behavior",
   "interval",
   "interval_count",
-  "commitment_months"
+  "commitment_months",
+  "distribute_over_term"
  ],
  "fields": [
   {
@@ -69,6 +70,15 @@
    "fieldname": "commitment_months",
    "fieldtype": "Int",
    "label": "Compromiso (meses)"
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "depends_on": "eval:doc.economic_behavior=='one_time'",
+   "description": "Solo one_time: proyecta el importe TOTAL distribuido en partes iguales durante el plazo/compromiso en «Vista previa rentabilidad» (bolsa de horas, consultoría, asesoría), en vez de concentrarlo en el Mes 0. Estimación de rentabilidad; NO cambia el TCV ni define facturación.",
+   "fieldname": "distribute_over_term",
+   "fieldtype": "Check",
+   "label": "Distribuir importe en el plazo"
   }
  ],
  "index_web_pages_for_search": 1,

@@ -14,6 +14,11 @@
   "economic_behavior_rules",
   "economic_col_break",
   "default_contract_term_months",
+  "default_economic_behavior",
+  "default_billing_interval",
+  "default_billing_interval_count",
+  "default_commitment_months",
+  "default_distribute_over_term",
   "financing_section",
   "default_financing_cost_rate",
   "duration_sensitivity_section",
@@ -83,6 +88,45 @@
    "fieldtype": "Int",
    "label": "Plazo contractual por defecto (meses)",
    "non_negative": 1
+  },
+  {
+   "description": "Comportamiento económico POR DEFECTO de la Company (nivel 4 de la precedencia). Se aplica a un Item solo cuando NO se resolvió por el propio Item ni por una regla específica (Item / Item Group). Es el reemplazo del antiguo one_time implícito: si este default está vacío y nada más resuelve, la línea queda SIN comportamiento y la propuesta NO puede formalizarse hasta configurarlo o fijarlo por excepción. NO es el compromiso de línea: es el comportamiento (one_time/recurring/infrastructure).",
+   "fieldname": "default_economic_behavior",
+   "fieldtype": "Select",
+   "label": "Comportamiento económico por defecto",
+   "options": "\none_time\nrecurring\ninfrastructure"
+  },
+  {
+   "depends_on": "eval:doc.default_economic_behavior=='recurring'",
+   "description": "Periodicidad de facturación por defecto cuando el comportamiento por defecto es recurrente (Month/Year/Week/Day). Ignorado para one_time/infrastructure.",
+   "fieldname": "default_billing_interval",
+   "fieldtype": "Select",
+   "label": "Periodicidad por defecto (si recurrente)",
+   "options": "\nMonth\nYear\nWeek\nDay"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.default_economic_behavior=='recurring'",
+   "description": "Número de intervalos por periodo de facturación por defecto cuando es recurrente (p. ej. 1 = cada mes si el intervalo es Month). Ignorado para one_time/infrastructure.",
+   "fieldname": "default_billing_interval_count",
+   "fieldtype": "Int",
+   "label": "Intervalos por periodo (por defecto)",
+   "non_negative": 1
+  },
+  {
+   "default": "0",
+   "description": "Compromiso contractual por defecto (meses) de la línea cuando no se resolvió por Item ni por regla. Distinto del «Plazo contractual por defecto»: este es el compromiso de CADA línea (duración mínima del comportamiento de esa línea), no el plazo del documento. 0 = sin compromiso por defecto.",
+   "fieldname": "default_commitment_months",
+   "fieldtype": "Int",
+   "label": "Compromiso por defecto (meses)",
+   "non_negative": 1
+  },
+  {
+   "default": "0",
+   "description": "Default por Company del indicador de distribución (nivel 4 de la precedencia). Solo aplica a líneas one_time: proyecta su importe TOTAL distribuido durante el plazo/compromiso en «Vista previa rentabilidad» (bolsa de horas, consultoría, asesoría), en vez del Mes 0. Estimación de rentabilidad; NO cambia el TCV ni es calendario de facturación.",
+   "fieldname": "default_distribute_over_term",
+   "fieldtype": "Check",
+   "label": "Distribuir importe en el plazo (por defecto)"
   },
   {
    "description": "Defaults que Finanzas mantiene para el financiamiento de CAPEX (ADR-0018 Fase 2B). La preventa solo activa el financiamiento y revisa/ajusta por excepción. Representan NUESTRO costo de fondeo, nunca una tasa al cliente.",

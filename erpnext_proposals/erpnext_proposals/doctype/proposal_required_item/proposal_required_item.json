@@ -21,7 +21,10 @@
   "economic_behavior",
   "billing_interval",
   "billing_interval_count",
-  "commitment_months"
+  "commitment_months",
+  "economic_source",
+  "economic_override",
+  "distribute_over_term"
  ],
  "fields": [
   {
@@ -155,6 +158,33 @@
    "fieldname": "commitment_months",
    "fieldtype": "Int",
    "label": "Compromiso en meses (congelado)",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "description": "Origen de las condiciones económicas: item / company_rule / company_default / inherited. Vacío en históricos → «Histórico / no especificado».",
+   "fieldname": "economic_source",
+   "fieldtype": "Select",
+   "label": "Origen de condiciones económicas",
+   "options": "\nitem\ncompany_rule\ncompany_default\ninherited",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "description": "Marcado por el servidor cuando se modificó manualmente la economía de la línea requerida en Borrador; la materialización no re-deriva mientras esté activo. Se limpia al sustituir el Item.",
+   "fieldname": "economic_override",
+   "fieldtype": "Check",
+   "label": "Condición económica modificada (excepción)",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "description": "Solo one_time: proyecta el importe TOTAL distribuido durante el plazo/compromiso en «Vista previa rentabilidad» (estimación; no cambia el TCV).",
+   "fieldname": "distribute_over_term",
+   "fieldtype": "Check",
+   "label": "Distribuir importe en el plazo",
    "read_only": 1
   }
  ],

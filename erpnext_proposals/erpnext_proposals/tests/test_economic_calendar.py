@@ -22,6 +22,7 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_company,
 	get_test_cost_center,
 	get_test_item_group,
+	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -310,8 +311,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
+		get_test_uom("Nos")  # garantiza la UOM HABILITADA (el site de CI/dev puede tenerla deshabilitada)
 		if not frappe.db.exists("Customer", "_EC Customer"):
 			frappe.get_doc(
 				{
@@ -415,6 +415,10 @@ class TestEconomicCalendar(unittest.TestCase):
 		_item(IT_CAPEX, 1, 1, group=GROUP_INFRA, buy_price=100000)
 		_item(IT_LAB, 1, 0)
 
+		# Overhaul NCE: baseline de resolución = DEFAULT one_time de la Company A (ya no hay one_time implícito
+		# en el código). Company B se deja SIN Proposal Settings a propósito (casos de "no resoluble").
+		cls._set_econ(cls.company_a)
+
 		if not frappe.db.exists("Proposal Template", TEMPLATE):
 			frappe.get_doc(
 				{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "Test"}
@@ -485,7 +489,15 @@ class TestEconomicCalendar(unittest.TestCase):
 				frappe.delete_doc("Proposal Settings", name, force=True, ignore_permissions=True)
 
 	@staticmethod
-	def _set_econ(company, rules=None, term=None):
+	def _set_econ(
+		company,
+		rules=None,
+		term=None,
+		default_behavior="one_time",
+		default_interval=None,
+		default_count=None,
+		default_commitment=None,
+	):
 		name = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
 		s = frappe.get_doc("Proposal Settings", name) if name else frappe.new_doc("Proposal Settings")
 		s.company = company
@@ -503,6 +515,12 @@ class TestEconomicCalendar(unittest.TestCase):
 			)
 		if term is not None:
 			s.default_contract_term_months = term
+		# Overhaul NCE: el one_time ya no es implícito en el código; se modela como DEFAULT de la Company.
+		# Baseline de pruebas = one_time (preserva la semántica previa "sin regla → one_time").
+		s.default_economic_behavior = default_behavior or ""
+		s.default_billing_interval = default_interval or ""
+		s.default_billing_interval_count = int(default_count or 0)
+		s.default_commitment_months = int(default_commitment or 0)
 		s.flags.ignore_permissions = True
 		s.save(ignore_permissions=True)
 
@@ -582,8 +600,12 @@ class TestEconomicCalendar(unittest.TestCase):
 		return get_economic_calendar(name)
 
 	# ── resolver ─────────────────────────────────────────────────────────
-	def test_01_no_rule_is_one_time(self):
+	def test_01_no_rule_uses_company_default(self):
+		# Sin regla específica → resuelve por el DEFAULT one_time de la Company (ya NO por one_time implícito).
+		self._set_econ(self.company_a)  # default one_time, sin reglas (hermético)
 		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_a), ("one_time", None, None))
+		# Company sin Proposal Settings ni default → NO resuelto (sin one_time implícito).
+		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), (None, None, None))
 
 	def test_02_item_rule_applies(self):
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
@@ -606,11 +628,11 @@ class TestEconomicCalendar(unittest.TestCase):
 	def test_05_company_separation(self):
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
 		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_a)[0], "recurring")
-		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), ("one_time", None, None))
+		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), (None, None, None))
 
-	def test_06_no_settings_does_not_fail(self):
-		# Company sin Proposal Settings → one_time, sin excepción.
-		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), ("one_time", None, None))
+	def test_06_no_settings_is_unresolved(self):
+		# Company sin Proposal Settings y sin default → NO resuelto (None), SIN one_time implícito.
+		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), (None, None, None))
 
 	# ── calendario ───────────────────────────────────────────────────────
 	def test_07_one_time_only_month_zero(self):

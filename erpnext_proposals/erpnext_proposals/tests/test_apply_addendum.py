@@ -88,6 +88,10 @@ class TestApplyAddendum(unittest.TestCase):
 						"is_sales_item": 1,
 					}
 				).insert(ignore_permissions=True)
+		# Overhaul NCE: behavior one_time a nivel Item → resuelve sin depender del Proposal Settings (que este
+		# módulo puede borrar/variar por Company). Fuerza aunque el Item ya exista de corridas previas.
+		for code in (ITEM, ITEM_NS):
+			frappe.db.set_value("Item", code, "proposal_economic_behavior", "one_time")
 		if not frappe.db.exists("Proposal Template", TEMPLATE):
 			frappe.get_doc(
 				{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "t"}

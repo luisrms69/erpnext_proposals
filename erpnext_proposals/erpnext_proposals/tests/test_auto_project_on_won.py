@@ -78,7 +78,10 @@ class TestAutoProjectOnWon(unittest.TestCase):
 					}
 				).insert(ignore_permissions=True)
 			# No comprable: este módulo prueba la creación de Project, no abastecimiento (fuerza aunque exista).
-			frappe.db.set_value("Item", code, "is_purchase_item", 0)
+			# Overhaul NCE: behavior one_time a nivel Item → resuelve sin depender del Proposal Settings.
+			frappe.db.set_value(
+				"Item", code, {"is_purchase_item": 0, "proposal_economic_behavior": "one_time"}
+			)
 		# Item COMPRABLE sin Scope propio (licencia/hardware): valida que llega a Ganada sin configurar nada
 		# de abastecimiento (ADR-0026: el bloqueo `sin_compra` fue eliminado).
 		if not frappe.db.exists("Item", ITEM_BUY):
@@ -94,7 +97,9 @@ class TestAutoProjectOnWon(unittest.TestCase):
 					"is_purchase_item": 1,
 				}
 			).insert(ignore_permissions=True)
-		frappe.db.set_value("Item", ITEM_BUY, "is_purchase_item", 1)
+		frappe.db.set_value(
+			"Item", ITEM_BUY, {"is_purchase_item": 1, "proposal_economic_behavior": "one_time"}
+		)
 		if not frappe.db.exists("Proposal Template", TEMPLATE):
 			frappe.get_doc(
 				{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "t"}
