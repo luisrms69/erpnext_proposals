@@ -2,6 +2,20 @@
 
 ## [No liberado]
 
+### Changed — Costo externo respeta la lista de compra predeterminada del Item (por Company)
+
+`resolve_external_cost` ahora honra `Item Default.default_price_list` (por Company) **con prioridad** sobre
+el default global de `Buying Settings`, de forma **genérica** (sin conocimiento de Microsoft). Si el Item
+tiene una lista de compra predeterminada válida pero **sin precio aplicable/vigente** en ella, **no** se
+cae a otra lista: se marca irresoluble (`ambiguo_price_list`) y el gate de snapshot **bloquea** la
+formalización (bloqueo por costo faltante). Si el Item **no** tiene lista predeterminada aplicable, se
+conserva la resolución previa (global → única → ambigüedad). Se respeta Company, moneda, UOM y vigencia; el
+costo legítimo de valor **cero** sigue siendo válido. Efecto: los productos cuyo adaptador (p. ej. el
+sincronizador de catálogo de `acti_customs`) fija `default_price_list` al crearlos resuelven su costo desde
+esa lista **por diseño**, sin correcciones manuales ni borrado de Item Prices. Pruebas de regresión en
+`tests/test_item_cost_default_pl.py` (prioridad del default; sin default; lista predeterminada sin precio
+vigente/vencido → bloqueo; costo $0 válido; multi-Company).
+
 ### Fixed — Propagación de fechas a la Task padre-Item en el handoff (v0.36.2)
 
 La Task padre (`is_group=1`) de un Item vendido **sin Scope Items** quedaba **sin fecha de inicio** aunque
