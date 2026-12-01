@@ -49,6 +49,22 @@ esa lista **por diseño**, sin correcciones manuales ni borrado de Item Prices. 
 `tests/test_item_cost_default_pl.py` (prioridad del default; sin default; lista predeterminada sin precio
 vigente/vencido → bloqueo; costo $0 válido; multi-Company).
 
+### Changed — Renombre de etiqueta: «Grupo de propuesta» → «Folio de control CRM»
+
+Solo cambia el **texto visible** del campo `proposal_group` (label) y los mensajes/documentación
+asociados. El `fieldname` `proposal_group`, el modelo de datos, las relaciones y la lógica de versionado
+**no cambian**. El campo sigue autocompletándose desde Frappe CRM (`crm_deal`).
+
+### Added — Asistencia de captura en la pestaña Propuesta
+
+Los tres campos obligatorios (`proposal_template`, **Folio de control CRM** `proposal_group`,
+`proposal_cost_center`) se reagrupan al inicio de la pestaña **Propuesta**, en una sección **«Datos de la
+propuesta»**. Un **aviso no bloqueante** (solo en Borrador) lista los obligatorios que faltan y ofrece un
+botón para saltar a ellos; se actualiza al completarlos y desaparece cuando están todos. Las cotizaciones
+creadas desde el CRM con los campos ya poblados **no** muestran aviso ni pasos adicionales. Sin ventanas
+emergentes, sin pasos obligatorios nuevos y sin cambios de workflow; los campos permanecen en la pestaña
+Propuesta.
+
 ### Fixed — Propagación de fechas a la Task padre-Item en el handoff (v0.36.2)
 
 La Task padre (`is_group=1`) de un Item vendido **sin Scope Items** quedaba **sin fecha de inicio** aunque

@@ -52,6 +52,40 @@ function autofill_proposal_group_from_crm_deal(frm) {
 	}
 }
 
+// Asistencia de captura (A): aviso NO bloqueante que lista SOLO los campos obligatorios de propuesta que
+// faltan y ofrece navegación hacia ellos. Se actualiza dinámicamente (en refresh y al cambiar cada campo) y
+// desaparece cuando todos están completos. Solo en Borrador (docstatus=0). Como se basa en "qué falta",
+// una Cotización creada desde el CRM con los campos ya poblados NO muestra aviso ni pasos adicionales.
+// No usa ventanas emergentes, no agrega pasos obligatorios y no toca el workflow.
+function proposal_capture_notice(frm) {
+	const REQUIRED = [
+		{ fn: "proposal_template", label: __("Proposal Template") },
+		{ fn: "proposal_group", label: __("Folio de control CRM") },
+		{ fn: "proposal_cost_center", label: __("Proposal Cost Center") },
+	];
+	frm.remove_custom_button(__("Completar datos de la propuesta"));
+	if (frm.doc.docstatus !== 0) {
+		frm.set_intro("");
+		return;
+	}
+	const missing = REQUIRED.filter((f) => !frm.doc[f.fn]);
+	if (!missing.length) {
+		frm.set_intro("");
+		return;
+	}
+	frm.set_intro(
+		__(
+			"Faltan datos obligatorios de la propuesta: {0}. Complétalos en la pestaña «Propuesta».",
+			[missing.map((f) => f.label).join(", ")]
+		),
+		"orange"
+	);
+	// Navegación: salta a la pestaña Propuesta y resalta el primer campo faltante.
+	frm.add_custom_button(__("Completar datos de la propuesta"), () =>
+		frm.scroll_to_field(missing[0].fn)
+	);
+}
+
 // Secciones opcionales: la ÚNICA fuente es el Proposal Template. El selector
 // `proposal_optional_sections` solo ofrece las Sections opcionales (include_by_default=0) de ese
 // Template; se oculta si el Template no tiene opcionales; y al cambiar de Template se podan las
@@ -269,6 +303,16 @@ frappe.ui.form.on("Quotation", {
 	// Al cambiar el Proposal Template, recalcular las opciones del selector de Sections opcionales.
 	proposal_template(frm) {
 		refresh_optional_sections(frm);
+		proposal_capture_notice(frm);
+	},
+
+	// Asistencia de captura (A): actualizar el aviso al completar cada obligatorio de propuesta.
+	proposal_group(frm) {
+		proposal_capture_notice(frm);
+	},
+
+	proposal_cost_center(frm) {
+		proposal_capture_notice(frm);
 	},
 
 	// Fase 2B: activar financiamiento → precargar el monto financiado con el costo de adquisición del CAPEX
@@ -289,6 +333,9 @@ frappe.ui.form.on("Quotation", {
 	refresh(frm) {
 		// Issue #17: cubre las Quotations nuevas creadas desde Frappe CRM con crm_deal ya poblado.
 		autofill_proposal_group_from_crm_deal(frm);
+
+		// Asistencia de captura (A): aviso dinámico de obligatorios faltantes (se omite si están completos).
+		proposal_capture_notice(frm);
 
 		// Fase 2B: refrescar la UX de financiamiento CAPEX (disclosure de la sección según haya CAPEX).
 		refresh_financing_ui(frm);

@@ -42,7 +42,7 @@ enlace a la Cotización.
 
 | Dato en el Proyecto | Origen en la propuesta |
 |---|---|
-| Nombre del proyecto | Título de la propuesta **con el Grupo de propuesta al final** (`Título — Grupo`); si el título ya termina con el grupo, no se duplica. Si no hay título, usa `{nombre del cliente} — {Grupo de propuesta}`. Se respeta el límite del campo (140): si excede, se recorta solo la parte base y se conserva el Grupo al final |
+| Nombre del proyecto | Título de la propuesta **con el Folio de control CRM al final** (`Título — Folio`); si el título ya termina con el folio, no se duplica. Si no hay título, usa `{nombre del cliente} — {Folio de control CRM}`. Se respeta el límite del campo (140): si excede, se recorta solo la parte base y se conserva el folio al final. *(Campo interno `proposal_group`; sin cambios funcionales.)* |
 | Cliente | Cliente de la Cotización |
 | Centro de costo | Campo "Centro de costo" de la pestaña Propuesta |
 | Fecha de inicio esperada | Ancla del proyecto (fecha de la Cotización) |
