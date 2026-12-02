@@ -401,7 +401,9 @@ def _resolve_economic(item_code: str, company: str | None) -> tuple:
 	implícito**: 1) atributos del propio **Item** -> ``item``; 2) **regla por Company** (Item -> Item Group)
 	-> ``company_rule``; 3) **default de la Company** -> ``company_default``. ``distribute`` (bool) viaja con
 	la MISMA fuente que resolvió el comportamiento (no es una precedencia aparte): un False en la fuente es
-	'distribución desactivada explícitamente', no ausencia. Si nada resuelve -> ``(None, None, None, None,
+	'distribución desactivada explícitamente', no ausencia. El **nivel Item ya no aporta** ``distribute`` (se
+	retiró el Custom Field de Item): se configura por **regla / Settings**, o como **excepción por renglón**
+	en la línea (Quotation Item). Si nada resuelve -> ``(None, None, None, None,
 	False)`` (NO one_time): la línea queda sin comportamiento y el gate de formalización la bloquea.
 	Solo aplica a one_time en el motor; para recurring/infrastructure se ignora."""
 	itf = (
@@ -412,19 +414,20 @@ def _resolve_economic(item_code: str, company: str | None) -> tuple:
 				"proposal_economic_behavior",
 				"proposal_billing_interval",
 				"proposal_billing_interval_count",
-				"proposal_distribute_over_term",
 			],
 			as_dict=True,
 		)
 		or {}
 	)
 	if itf.get("proposal_economic_behavior"):
+		# El Item YA NO define `distribute` (se retiró el Custom Field de Item): la distribución se configura
+		# por Proposal Economic Behavior Rule / Proposal Settings, o como excepción por renglón en la línea.
 		return (
 			itf["proposal_economic_behavior"],
 			itf.get("proposal_billing_interval") or None,
 			itf.get("proposal_billing_interval_count") or None,
 			SRC_ITEM,
-			bool(itf.get("proposal_distribute_over_term")),
+			False,
 		)
 	settings = _proposal_settings(company)
 	if not settings:

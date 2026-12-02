@@ -2,6 +2,17 @@
 
 ## [No liberado]
 
+### Removed — Custom Field `proposal_distribute_over_term` a nivel **Item**
+
+Se retira el Custom Field `proposal_distribute_over_term` de **Item** (nativo): la distribución a nivel Item
+no era necesaria y no tenía uso real. La distribución se configura ahora por **Proposal Economic Behavior
+Rule** / **Proposal Settings** (DocTypes propios, que ya la soportan) o como **excepción por renglón** en
+`Quotation Item`. `_resolve_economic` deja de leer el campo del Item (su rama devuelve `distribute=False`;
+la resolución por regla/Settings y la excepción por línea se conservan). **Se mantiene** el Custom Field de
+`Quotation Item` (snapshot por renglón: congelamiento, versionado y excepción). Sin migración de datos
+(0 Items lo usaban). Reduce la superficie de Custom Fields nativos. Required Items y demás atributos
+económicos de Item **sin cambios**.
+
 ### Changed — Consolidación del estado económico por renglón en un único Custom Field
 
 Los dos Custom Fields de `Quotation Item` `proposal_economic_source` (Select) y `proposal_economic_override`

@@ -474,11 +474,10 @@ class TestEconomicOverhaul(unittest.TestCase):
 			rules=[("Item", IT_BARE, "one_time", None, None, 6)],
 			default_behavior="one_time",
 		)
-		frappe.db.set_value("Item", IT_BARE, "proposal_distribute_over_term", 0)  # resuelve por regla
-		# el flag de distribución se fija en el Item (fuente) para esta prueba de resolución+motor
 		frappe.db.set_value("Item", IT_BARE, "proposal_economic_behavior", "")  # bare → regla manda
 		doc = self._draft_qty(IT_BARE, 120, 1000)
-		# marcar distribución como excepción de línea (equivale a resolución por fuente con distribute=1)
+		# El Item ya no define distribute (CF retirado): se marca como excepción de línea (equivale a
+		# resolución por fuente con distribute=1).
 		r = self._row(doc, IT_BARE)
 		r.proposal_distribute_over_term = 1
 		r.proposal_commitment_months = 6
