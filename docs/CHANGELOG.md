@@ -82,6 +82,44 @@ recurrentes y propuestas mixtas), **sin** condiciones por producto, fabricante o
 Sin nuevos Scope Items, Items, DocTypes, campos personalizados ni configuraciones. Pruebas de regresión
 multi-tipo y de paridad generación↔evaluación en `tests/test_economic_calendar.py`. Suite 883 OK.
 
+### Added — Overhaul del ciclo económico NCE: condiciones por Company, periodicidad y compromiso por línea
+
+Rediseño del modelo de condiciones económicas de la propuesta (ADR-0018 ampliado):
+
+- Las condiciones de cada línea (**comportamiento** one_time/recurring/infrastructure, **periodicidad**,
+  **conteo**, **compromiso**) se resuelven por **precedencia**: atributos del **Item** → **regla por Company**
+  (Item/Item Group, `Proposal Economic Behavior Rule`) → **default de la Company** (`Proposal Settings`).
+  **Sin `one_time` implícito**: una línea sin resolución queda sin comportamiento y el gate de formalización
+  la bloquea.
+- Se **materializan por línea** en Borrador (congelables por docstatus) y se **heredan** en el versionado
+  (sin re-derivar).
+- **Plazo contractual** del documento como valor inicial derivado de los compromisos (tratado como decisión
+  comercial; ver entrada de plazo contractual).
+- **Distribución** de un importe `one_time` total a lo largo del plazo (bolsas/consultoría), con **TCV intacto**
+  (proyección de rentabilidad, no calendario de facturación).
+- **Validación de coherencia** económica por línea antes de formalizar.
+- Configuración por Company en `Proposal Settings` (defaults) + reglas por Item/Item Group.
+
+(Base del ciclo económico sobre el que se apoyan las correcciones de Rentabilidad, el QC y la integración
+del esfuerzo operativo. Commit `c4ad0a9`. Los Custom Fields nativos introducidos aquí fueron auditados
+después bajo la política global — ver nota de auditoría.)
+
+### Changed — Auditoría de Custom Fields nativos bajo la política global de autorización previa
+
+Revisión **campo por campo** de los Custom Fields sobre DocTypes **nativos** introducidos por esta iniciativa,
+bajo la política «CUSTOM FIELDS SOBRE DOCTYPES NATIVOS — AUTORIZACIÓN PREVIA OBLIGATORIA»
+(`frappe-infrastructure`). De **7 campos nuevos**:
+
+- **Conservados (4):** `proposal_economic_state` (Quotation Item), `proposal_distribute_over_term`
+  (Quotation Item), `proposal_data_section`, `proposal_data_col` (Quotation).
+- **Eliminados/consolidados (4):** `proposal_economic_source` + `proposal_economic_override` → consolidados
+  en `proposal_economic_state`; `proposal_contract_term_override` → eliminado (plazo = decisión comercial);
+  `proposal_distribute_over_term` de **Item** → eliminado (se resuelve por regla/Settings).
+
+**Reducción neta: −3 Custom Fields nativos.** Cada decisión fue autorizada expresamente por el usuario. Los
+campos retirados quedan como **huérfanos inertes** en sites de desarrollo (nunca estuvieron en producción);
+su limpieza en BD es una operación posterior con autorización, sin patch versionado.
+
 ### Fixed — Rentabilidad Estimada: sensibilidad de duración y QC del esfuerzo
 
 Correcciones a la **Rentabilidad Estimada** y a la **sensibilidad de duración** (`economic_calendar.py`),
