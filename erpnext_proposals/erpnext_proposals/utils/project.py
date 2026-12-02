@@ -312,6 +312,42 @@ def _assign_scope_task(task_name: str, scope_item_code: str | None) -> None:
 	)
 
 
+def operative_occurrences(quotation) -> list:
+	"""Lógica ÚNICA (solo lectura) que determina las **actividades operativas** que Proposals genera
+	automáticamente: cada ocurrencia de Item **VENDIDO** sin alcance ejecutable propio produce **una**
+	actividad operativa «Entregar — <item>» (ADR-0025), sin crear Scope Items.
+
+	Extraída del bucle de materialización para que la consuman por igual la **generación de Project**
+	(crea la Task) y la **evaluación económica** (la lista como esfuerzo), garantizando que ambas vean el
+	MISMO conjunto desde una sola definición (no un mecanismo paralelo). Devuelve
+	``[{source_row, item_code, subject, hours}]``. Las horas son **0** (el esfuerzo operativo todavía no se
+	parametriza ni se congela). No escribe nada; sirve en Borrador, En Revisión y al generar el Project."""
+	from erpnext_proposals.erpnext_proposals.utils.quotation import _source_rows
+
+	# Mismo criterio de "fila ejecutable" que `_validate_scope_for_project` (include_in_proposal O interna de
+	# costo), pero SIN sus validaciones que lanzan: esta función corre también en la evaluación (Borrador).
+	# Un `source_row` con ≥1 hija ejecutable YA tiene alcance → no genera operativa.
+	rows_with_children = {
+		r.source_row
+		for r in (quotation.get("quotation_scope_items") or [])
+		if r.include_in_proposal or r.is_internal_cost_task
+	}
+	out = []
+	for src in _source_rows(quotation):
+		if src["source_type"] != "sold" or src["source_row"] in rows_with_children:
+			continue
+		item_name, _q, _u = _origin_display(frappe._dict(src))
+		out.append(
+			{
+				"source_row": src["source_row"],
+				"item_code": src["item_code"],
+				"subject": _("Entregar") + f" — {item_name or src['item_code']}",
+				"hours": 0.0,
+			}
+		)
+	return out
+
+
 def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	"""Materializa el programa sobre un Project **ya resuelto**: una Task padre (`is_group=1`) por cada
 	**ocurrencia de Item contratada**, con sus Scope Items ejecutables como Tasks hijas; si una ocurrencia
@@ -406,11 +442,9 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	# materializaciones de cada scope_code, para el fallback único (sin last-wins ni regla cross-item).
 	task_by_row_scope: dict = {}
 	task_by_scope_all: dict = {}
-	rows_with_children: set = set()  # source_rows que materializaron ≥1 Task hija de scope
 
 	for row in exec_rows:
 		parent = _item_parent_task(row.source_row, row.get("item_code"))
-		rows_with_children.add(row.source_row)
 		# Idempotencia de la hija: por referencia guardada o por trazabilidad.
 		if row.project_task and frappe.db.exists("Task", row.project_task):
 			task_name = row.project_task
@@ -478,36 +512,35 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 			task_by_row_scope[(row.get("source_row"), row.scope_item)] = task_name
 			task_by_scope_all.setdefault(row.scope_item, []).append(task_name)
 
-	# ── Task operativa inicial: ocurrencia VENDIDA sin ninguna hija de scope ejecutable ──
-	# Una Task hija operativa bajo el padre-Item, SIN crear Scope Items artificiales. No aplica a Required
-	# (los insumos internos no generan padre). Idempotente por (project, source_quotation_item_row, is_group=0).
-	for src in occ_rows:
-		if src["source_type"] != "sold" or src["source_row"] in rows_with_children:
-			continue
-		parent = _item_parent_task(src["source_row"])
+	# ── Task operativa inicial: una por cada actividad operativa de la lógica COMPARTIDA ──
+	# `operative_occurrences` es la MISMA función que consume la evaluación económica (una sola definición):
+	# ocurrencia VENDIDA sin alcance ejecutable → «Entregar — <item>», SIN crear Scope Items. El output (subject,
+	# padre, 0 h, idempotencia) es idéntico al previo. Idempotente por (project, source_quotation_item_row, is_group=0).
+	for act in operative_occurrences(quotation):
+		source_row = act["source_row"]
+		parent = _item_parent_task(source_row, act["item_code"])
 		if frappe.db.get_value(
 			"Task",
-			{"project": project.name, "source_quotation_item_row": src["source_row"], "is_group": 0},
+			{"project": project.name, "source_quotation_item_row": source_row, "is_group": 0},
 			"name",
 		):
 			counters["tasks_skipped"] += 1
 			continue
-		item_name, _q, _u = _origin_display(frappe._dict(src))
 		# La Task operativa hereda SOLO la fecha de inicio = ancla del Project (`expected_start_date`), para
 		# que entre al cronograma con un punto de partida; NO se le asigna fin (el PMO lo define al planear).
 		# Idempotente: el guard de arriba evita re-crearla, así que nunca sobrescribe una fecha ya puesta.
 		op_task = frappe.get_doc(
 			{
 				"doctype": "Task",
-				"subject": _("Entregar") + f" — {item_name or src['item_code']}",
+				"subject": act["subject"],
 				"project": project.name,
 				"parent_task": parent,
 				"is_group": 0,
-				"expected_time": 0,
+				"expected_time": act["hours"],
 				"exp_start_date": project.get("expected_start_date") or None,
 				"status": "Open",
 				"source_quotation": quotation.name,
-				"source_quotation_item_row": src["source_row"],
+				"source_quotation_item_row": source_row,
 			}
 		)
 		op_task.insert(ignore_permissions=True)
@@ -519,8 +552,8 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 
 		_assign_task_to_user(
 			op_task.name,
-			_operative_assignee_for_item(src.get("item_code"), quotation.company),
-			context=f"operativa item={src.get('item_code')}",
+			_operative_assignee_for_item(act["item_code"], quotation.company),
+			context=f"operativa item={act['item_code']}",
 		)
 
 	# ── 2º paso idempotente: dependencias nativas (Task.depends_on / Task Depends On) ──

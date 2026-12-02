@@ -357,6 +357,33 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0):
 				"phase": row.get("phase"),
 			}
 		)
+	# Esfuerzo OPERATIVO: las actividades que Proposals materializa como Tasks «Entregar» (ocurrencia vendida
+	# sin alcance) entran en la evaluación con la MISMA lógica que las genera en el Project
+	# (`operative_occurrences`) — una sola definición para ambos. Hoy con horas y costo 0 (el esfuerzo operativo
+	# aún no se parametriza): aparecen en el listado de Mano de obra SIN alterar labor/calendario ni la
+	# reconciliación. `rate_source="operativa"` marca un 0 legítimo (no un costo DESCONOCIDO → el QC §4.7 no lo
+	# señala). `scope_scale` no aplica (0 h). Atribuidas a su línea por `item_code` (APU).
+	from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+	for act in operative_occurrences(doc):
+		effort_rows.append(
+			{
+				"activity": act["subject"],
+				"designation": None,
+				"hours": flt(act["hours"]),
+				"rate": 0.0,
+				"rate_source": "operativa",
+				"cost": 0.0,
+				"offset_days": 0,
+				"duration_days": 0,
+				"is_milestone": 0,
+				"periods": [],
+				"alloc": {},
+				"scope_item": None,
+				"item_code": act["item_code"],
+				"phase": None,
+			}
+		)
 	return effort_rows, labor_by_item, labor_by_month, hours_by_month
 
 

@@ -549,7 +549,17 @@ class TestEconomicCalendar(unittest.TestCase):
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		if scope_rows:
 			doc = frappe.get_doc("Quotation", doc.name)
+			# Enlazar cada fila de scope a la OCURRENCIA de su item_code (como hace el guardado en producción:
+			# una fila de scope de un Item vendido/requerido lleva el `source_row` de esa ocurrencia). Sin esto,
+			# `operative_occurrences` no reconocería el alcance y generaría una operativa espuria.
+			src_by_item = {}
+			for it in doc.items:
+				src_by_item.setdefault(it.item_code, it.name)
+			for ri in doc.required_items:
+				src_by_item.setdefault(ri.item, ri.name)
 			for r in scope_rows:
+				r = dict(r)
+				r.setdefault("source_row", src_by_item.get(r.get("item_code")))
 				doc.append("quotation_scope_items", r)
 			doc.save(ignore_permissions=True)
 		self.__class__._quotations.append(doc.name)
@@ -582,7 +592,17 @@ class TestEconomicCalendar(unittest.TestCase):
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		if scope_rows:
 			doc = frappe.get_doc("Quotation", doc.name)
+			# Enlazar cada fila de scope a la OCURRENCIA de su item_code (como hace el guardado en producción:
+			# una fila de scope de un Item vendido/requerido lleva el `source_row` de esa ocurrencia). Sin esto,
+			# `operative_occurrences` no reconocería el alcance y generaría una operativa espuria.
+			src_by_item = {}
+			for it in doc.items:
+				src_by_item.setdefault(it.item_code, it.name)
+			for ri in doc.required_items:
+				src_by_item.setdefault(ri.item, ri.name)
 			for r in scope_rows:
+				r = dict(r)
+				r.setdefault("source_row", src_by_item.get(r.get("item_code")))
 				doc.append("quotation_scope_items", r)
 			doc.save(ignore_permissions=True)
 		self.__class__._quotations.append(doc.name)
@@ -1036,6 +1056,113 @@ class TestEconomicCalendar(unittest.TestCase):
 		name = self._make_sensitivity_q(financing_rate=None)
 		with self.assertRaises(frappe.ValidationError):
 			get_duration_sensitivity(name, -1, 12)
+
+	def test_operative_occurrences_sold_without_scope_in_evaluation(self):
+		# Lógica compartida: un Item VENDIDO sin alcance ejecutable genera 1 actividad operativa «Entregar»,
+		# y la evaluación la INCLUYE con horas y costo 0 (rate_source "operativa" = 0 legítimo, no sin_datos).
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._sensitivity_rules()
+		q = self._make_q_custom(self.company_a, lines=[(IT_ONE, 1, 1000)], term=12)  # sin scope_rows
+		doc = frappe.get_doc("Quotation", q.name)
+		acts = operative_occurrences(doc)
+		self.assertEqual([a["item_code"] for a in acts], [IT_ONE])
+		self.assertEqual(acts[0]["hours"], 0.0)
+		self.assertTrue(acts[0]["subject"].startswith("Entregar"))
+		ev = get_economic_evaluation(q.name)
+		op = [e for e in ev["effort"] if e.get("rate_source") == "operativa"]
+		self.assertEqual(len(op), 1)
+		self.assertEqual(op[0]["item_code"], IT_ONE)
+		self.assertEqual(op[0]["hours"], 0.0)
+		self.assertEqual(op[0]["cost"], 0.0)
+		self.assertEqual(op[0]["subject"] if "subject" in op[0] else op[0]["activity"], acts[0]["subject"])
+		# Invariante: esfuerzo operativo 0 h / 0 costo NO altera el costo total de labor.
+		self.assertAlmostEqual(ev["totals"]["labor"], 0.0, places=2)
+		# §4.7 NO marca estas filas (0 h): effort_without_rate ausente por el esfuerzo operativo.
+		self.assertNotIn("effort_without_rate", {w["code"] for w in ev.get("warnings", [])})
+
+	def test_operative_not_duplicated_when_item_has_scope(self):
+		# Un Item vendido CON alcance ejecutable propio (su fila de scope ligada a la ocurrencia) NO genera
+		# actividad operativa (sin doble conteo). El enlace `source_row`↔ocurrencia lo hace el guardado en
+		# producción; aquí se liga en memoria para aislar la lógica de `operative_occurrences`.
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._sensitivity_rules()
+		q = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 1000)],
+			term=12,
+			scope_rows=[
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_ONE,
+					"estimated_hours": 5,
+					"designation": DESIG,
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		doc = frappe.get_doc("Quotation", q.name)
+		item_row = next(i for i in doc.items if i.item_code == IT_ONE)
+		doc.quotation_scope_items[
+			0
+		].source_row = item_row.name  # enlace ocurrencia↔alcance (como el guardado)
+		self.assertEqual([a for a in operative_occurrences(doc) if a["item_code"] == IT_ONE], [])
+
+	def test_operative_generic_across_product_and_service_types(self):
+		# GENÉRICO (no Microsoft, no Item Group, no fabricante): la operativa se determina SOLO por criterio
+		# estructural (ocurrencia VENDIDA sin alcance ejecutable). Se demuestra con tipos distintos en una
+		# propuesta MIXTA: one_time (consultoría/licencia), recurring (servicio/bolsa) e infrastructure
+		# (hardware/CAPEX). Cada vendido SIN alcance → 1 operativa; el que SÍ tiene alcance → 0; sin duplicados.
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._full_rules()
+		q = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 1000), (IT_REC, 1, 500), (IT_INFRA, 1, 3000), (IT_CAPEX, 1, 100000)],
+			term=12,
+			scope_rows=[  # SOLO IT_CAPEX tiene alcance ejecutable propio
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_CAPEX,
+					"estimated_hours": 4,
+					"designation": DESIG,
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		doc = frappe.get_doc("Quotation", q.name)
+		self.assertEqual({a["item_code"] for a in operative_occurrences(doc)}, {IT_ONE, IT_REC, IT_INFRA})
+		ev = get_economic_evaluation(q.name)
+		op_items = sorted(e["item_code"] for e in ev["effort"] if e.get("rate_source") == "operativa")
+		self.assertEqual(op_items, sorted([IT_ONE, IT_REC, IT_INFRA]))  # uno por vendido-sin-alcance
+		self.assertEqual(len(op_items), len(set(op_items)))  # sin duplicados
+		self.assertEqual(
+			[e for e in ev["effort"] if e.get("item_code") == IT_CAPEX and e["rate_source"] == "operativa"],
+			[],
+		)
+
+	def test_operative_parity_evaluation_matches_project_generation(self):
+		# Sin omisiones ni duplicidades: el conjunto de actividades operativas que la GENERACIÓN de Project usa
+		# (operative_occurrences, la MISMA función) coincide EXACTAMENTE con el que entra a la evaluación.
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._full_rules()
+		q = self._make_q_custom(
+			self.company_a, lines=[(IT_ONE, 1, 1000), (IT_REC, 1, 500), (IT_INFRA, 1, 3000)], term=12
+		)
+		doc = frappe.get_doc("Quotation", q.name)
+		gen_subjects = {a["subject"] for a in operative_occurrences(doc)}
+		ev = get_economic_evaluation(q.name)
+		eval_subjects = {e["activity"] for e in ev["effort"] if e.get("rate_source") == "operativa"}
+		self.assertEqual(gen_subjects, eval_subjects)  # generación ↔ evaluación: mismo conjunto
+		self.assertEqual(len(gen_subjects), 3)
 
 	def test_sens_fixed_commitment_not_rescaled(self):
 		# §4.3: el compromiso comercial recurrente es CONTRACTUAL y FIJO. base_D=36, MRC 1000/mes,

@@ -188,6 +188,16 @@ costo 0, y además surge un **aviso no bloqueante** que indica **cuántas horas 
 esfuerzo sin costear. Asigna el perfil/tarifa para que ese esfuerzo se refleje en el costo; mientras tanto, el
 margen puede verse mejor de lo real.
 
+### Actividades operativas en el listado
+
+Cuando un Item **vendido no tiene alcance propio** (p. ej. una licencia, un equipo o un servicio que no
+define actividades), el sistema genera para él una **actividad operativa** «Entregar — <item>» en el
+Proyecto (ver [Proyecto generado](proyecto-generado.md)). Esa misma actividad **aparece ahora en el listado
+de Mano de obra** de la Rentabilidad, con **horas y costo en 0** por ahora (su esfuerzo todavía no se
+parametriza). Así la evaluación refleja **todo** el trabajo operativo que el Proyecto materializará, sin
+omisiones. Es un comportamiento **general** (aplica a cualquier producto o servicio), no exclusivo de un
+tipo de Item. Un Item que **sí** tiene alcance propio no genera esta actividad (no se duplica el esfuerzo).
+
 ### Costos requeridos (incl. subcontratación)
 
 Los **Required Items** aparecen en su propio bloque, con su concepto, costo y fuente. Un servicio

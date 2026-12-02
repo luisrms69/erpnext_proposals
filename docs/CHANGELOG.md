@@ -2,6 +2,27 @@
 
 ## [No liberado]
 
+### Added — El esfuerzo de las tareas operativas entra en la evaluación económica (ADR-0027)
+
+Toda actividad ejecutable que Proposals determina generar en el Project ahora tiene su **contraparte en la
+Rentabilidad Estimada**, de forma **genérica** (licencias, hardware, consultoría, bolsas de horas, servicios
+recurrentes y propuestas mixtas), **sin** condiciones por producto, fabricante o Item Group.
+
+- La lógica que decide las **actividades operativas** (ocurrencia de Item **vendido sin alcance ejecutable** →
+  una «Entregar — <item>», ADR-0025) se **extrajo** a una función pura de solo lectura
+  `operative_occurrences(quotation)` (`utils/project.py`), **consumida por igual** por el materializador de
+  Project (crea la Task, **mismo output**) y por la evaluación económica (`_scope_effort` añade la fila de
+  esfuerzo). **Una sola definición**, sin mecanismo paralelo.
+- Las operativas aparecen en el listado de **Mano de obra** con **horas y costo 0** (`rate_source="operativa"`
+  = 0 legítimo, no DESCONOCIDO → el QC `effort_without_rate` no las marca). Como son 0 h / 0 costo, **no**
+  alteran TCV, costo de labor, calendario ni la reconciliación (cambio de **visibilidad**).
+- **Sin doble conteo:** una ocurrencia con alcance ejecutable no genera operativa; las Task contenedoras
+  (`is_group=1`) siguen sin esfuerzo.
+- Fuera de alcance (posterior): parametrizar horas/perfil de la operativa y su congelamiento (snapshot).
+
+Sin nuevos Scope Items, Items, DocTypes, campos personalizados ni configuraciones. Pruebas de regresión
+multi-tipo y de paridad generación↔evaluación en `tests/test_economic_calendar.py`. Suite 883 OK.
+
 ### Fixed — Rentabilidad Estimada: sensibilidad de duración y QC del esfuerzo
 
 Correcciones a la **Rentabilidad Estimada** y a la **sensibilidad de duración** (`economic_calendar.py`),
