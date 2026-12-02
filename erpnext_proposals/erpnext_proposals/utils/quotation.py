@@ -81,13 +81,9 @@ def on_quotation_validate(doc, method=None):
 	# TODO guardado en Borrador (antes de los early-return), para capturar reordenes aunque no se regenere
 	# el alcance.
 	_sync_proposal_section_sequence(doc)
-	# Fase 2A: precargar el plazo contractual desde el default de la Company SOLO en la creación y si está
-	# vacío. Nunca se reescribe después: si la preventa lo cambia (o lo deja vacío), se respeta.
-	# Overhaul NCE: detectar PRIMERO si la preventa fijó el plazo a mano (en creación o por edición en
-	# Borrador) para marcar la excepción ANTES del seed del default y del recálculo automático; así ni
-	# `_default_contract_term` ni `_compute_contract_term` sobrescriben un plazo excepcional del usuario.
-	_detect_term_override(doc)
-	_default_contract_term(doc)
+	# Plazo contractual = DECISIÓN COMERCIAL (Alt 4): se SIEMBRA como valor inicial una sola vez (al crear,
+	# si está vacío) DESPUÉS de materializar las condiciones — ver `_seed_contract_term` más abajo. Un
+	# guardado posterior NUNCA lo sobrescribe; el usuario lo modifica libremente. No hay flag de override.
 	# Fase 2B: precargar plazo/tasa de financiamiento al ACTIVAR el financiamiento (transición 0→1).
 	_default_financing(doc)
 	# Banderas de alcance: una fila no puede ser vendible E interna a la vez.
@@ -153,9 +149,9 @@ def on_quotation_validate(doc, method=None):
 	# económico se resuelven y persisten en las filas AÚN NO materializadas. Un guardado normal no recalcula
 	# ni consulta masters; cambios posteriores NO se propagan (reaplicar es explícito vía resync).
 	_materialize_economics(doc)
-	# Overhaul NCE: el plazo del documento se deriva del MÁXIMO compromiso por línea ya materializado (salvo
-	# excepción del usuario). Corre después de materializar para ver los compromisos frescos.
-	_compute_contract_term(doc)
+	# Alt 4: SEMBRAR el plazo contractual como VALOR INICIAL (solo al crear y si está vacío), ya con los
+	# compromisos materializados. Nunca sobrescribe un plazo existente ni uno provisto por la preventa.
+	_seed_contract_term(doc)
 
 
 def _validate_internal_cost_flags(doc) -> None:
@@ -307,25 +303,34 @@ ONE_TIME = "one_time"
 _ECONOMIC_BEHAVIORS = ("one_time", "recurring", "infrastructure")
 
 
-def _default_contract_term(doc) -> None:
-	"""Precarga `proposal_contract_term_months` desde el default de la Company (ADR-0018), solo al crear y si
-	está vacío. No reescribe un valor ya presente ni un cambio posterior de la preventa. Company sin default
-	(0/None) → se deja vacío (comportamiento seguro: sin proyección recurrente por defecto)."""
+def _seed_contract_term(doc) -> None:
+	"""Siembra `proposal_contract_term_months` como VALOR INICIAL (Alt 4: el plazo es una DECISIÓN COMERCIAL,
+	no una consecuencia matemática de los compromisos). Solo **al crear** y si está **vacío**; corre DESPUÉS
+	de materializar las condiciones para ver los compromisos frescos. Valor inicial = **máximo compromiso**
+	por línea (items + required_items); si no hay compromisos, el **default de la Company**. Un guardado
+	posterior NUNCA lo sobrescribe, y un plazo provisto explícitamente por la preventa al crear se respeta
+	(no está vacío → no se siembra). El motor usa horizonte = max(term, max_commitment, ...), de modo que un
+	plazo menor que un compromiso NUNCA trunca el cálculo; la incoherencia se informa con un aviso no
+	bloqueante en la evaluación económica (no se modifica el plazo automáticamente)."""
 	if not doc.is_new() or doc.get("proposal_contract_term_months"):
 		return
-	settings = _proposal_settings(doc.get("company"))
-	if not settings:
-		return
-	default_term = settings.get("default_contract_term_months")
-	if default_term:
-		doc.proposal_contract_term_months = int(default_term)
+	term = 0
+	for row in doc.get("items") or []:
+		term = max(term, cint(row.get("proposal_commitment_months")))
+	for row in doc.get("required_items") or []:
+		term = max(term, cint(row.get("commitment_months")))
+	if not term:
+		settings = _proposal_settings(doc.get("company"))
+		term = cint(settings.get("default_contract_term_months")) if settings else 0
+	if term:
+		doc.proposal_contract_term_months = term
 
 
 def _default_financing(doc) -> None:
 	"""Precarga la **tasa** de financiamiento desde la Company **al ACTIVAR** el financiamiento (transición
 	0→1), no en cada guardado (ADR-0018 Fase 2B). Después el usuario controla el valor; no se reescribe.
 	El **plazo** NO se precarga aquí: el financiamiento usa el plazo contractual único de la propuesta
-	(`proposal_contract_term_months`, precargado por `_default_contract_term`), sin plazo financiero propio.
+	(`proposal_contract_term_months`, sembrado por `_seed_contract_term`), sin plazo financiero propio.
 	El `financed_amount` lo precarga el cliente (= costo de adquisición CAPEX) y el motor aplica ese default
 	si queda vacío. Nunca infiere tasa en silencio durante el cálculo."""
 	if not doc.get("proposal_financing_enabled"):
@@ -338,45 +343,6 @@ def _default_financing(doc) -> None:
 		return
 	if not doc.get("proposal_financing_annual_cost_rate") and settings.get("default_financing_cost_rate"):
 		doc.proposal_financing_annual_cost_rate = flt(settings.get("default_financing_cost_rate"))
-
-
-def _detect_term_override(doc) -> None:
-	"""Marca ``proposal_contract_term_override`` cuando la preventa cambió manualmente el plazo contractual
-	en Borrador (el valor difiere del guardado previo y aún no estaba marcado). A partir de ahí el cálculo
-	automático desde las líneas no lo sobrescribe. Corre ANTES de cualquier ajuste automático de esta pasada
-	para no confundir un recálculo propio con una edición del usuario."""
-	if doc.get("proposal_contract_term_override"):
-		return
-	if doc.is_new():
-		# En la creación no hay guardado previo: un plazo ya presente fue provisto EXPLÍCITAMENTE por la
-		# preventa (el seed del default solo rellena cuando está vacío, y corre DESPUÉS de esta función) →
-		# excepción. Debe correr ANTES de `_default_contract_term` para distinguir seed de valor del usuario.
-		if cint(doc.get("proposal_contract_term_months")):
-			doc.proposal_contract_term_override = 1
-		return
-	before = doc.get_doc_before_save()
-	if not before:
-		return
-	if cint(before.get("proposal_contract_term_months")) != cint(doc.get("proposal_contract_term_months")):
-		doc.proposal_contract_term_override = 1
-
-
-def _compute_contract_term(doc) -> None:
-	"""Calcula el plazo contractual del documento como el MÁXIMO compromiso por línea (meses) ya
-	materializado en items y required_items. El horizonte derivado de las líneas MANDA sobre el seed del
-	default de Company (precisión C): si hay compromisos de línea, el plazo = max(compromisos). Si no hay
-	ninguno, se conserva lo que haya (seed del default en la creación). No toca una excepción del usuario
-	(``proposal_contract_term_override``). El motor usa horizonte = max(term, max_commitment, ...), de modo
-	que una excepción de plazo NUNCA trunca el compromiso propio de una línea."""
-	if doc.get("proposal_contract_term_override"):
-		return
-	term = 0
-	for row in doc.get("items") or []:
-		term = max(term, cint(row.get("proposal_commitment_months")))
-	for row in doc.get("required_items") or []:
-		term = max(term, cint(row.get("commitment_months")))
-	if term > 0:
-		doc.proposal_contract_term_months = term
 
 
 # Códigos de origen de las condiciones económicas de una línea (trazabilidad / UX de Vista previa).
@@ -1454,9 +1420,7 @@ def _assert_economic_coherence(doc) -> None:
 		return
 	doc_term = cint(doc.get("proposal_contract_term_months"))
 	errs = []
-	max_commitment = 0
 	for row in doc.get("items") or []:
-		max_commitment = max(max_commitment, cint(row.get("proposal_commitment_months")))
 		label = f"Item '{row.get('item_code')}'"
 		errs += _coherence_errors_for_line(
 			label,
@@ -1468,7 +1432,6 @@ def _assert_economic_coherence(doc) -> None:
 			row.get("proposal_distribute_over_term"),
 		)
 	for row in doc.get("required_items") or []:
-		max_commitment = max(max_commitment, cint(row.get("commitment_months")))
 		label = f"Required '{row.get('item')}'"
 		errs += _coherence_errors_for_line(
 			label,
@@ -1479,14 +1442,9 @@ def _assert_economic_coherence(doc) -> None:
 			doc_term,
 			row.get("distribute_over_term"),
 		)
-	# Precisión §4: una EXCEPCIÓN de plazo del documento no puede quedar por DEBAJO del mayor compromiso de
-	# línea (truncaría un compromiso individual). El cálculo automático ya usa max(compromisos); solo puede
-	# violarse con una excepción manual. (El motor nunca trunca —horizonte = max(term, max_commitment…)—;
-	# esto lo hace explícito al formalizar.)
-	if doc.get("proposal_contract_term_override") and 0 < doc_term < max_commitment:
-		errs.append(
-			f"Plazo contractual excepcional ({doc_term}m) inferior al mayor compromiso de línea ({max_commitment}m): no puede truncar compromisos individuales"
-		)
+	# Alt 4: el plazo contractual es una DECISIÓN COMERCIAL; que sea inferior a un compromiso de línea NO
+	# bloquea la formalización (el motor nunca trunca —horizonte = max(term, max_commitment…)—). La
+	# incoherencia se informa con un aviso NO bloqueante en la evaluación económica (ver economic_calendar).
 	if errs:
 		frappe.throw(
 			_(

@@ -342,10 +342,11 @@ class TestEconomicOverhaul(unittest.TestCase):
 			default_behavior="one_time",
 		)
 		doc = self._draft([IT_BARE, IT_BARE2])
-		self.assertEqual(doc.proposal_contract_term_months, 12, "plazo = max compromiso de líneas")
-		self.assertEqual(doc.proposal_contract_term_override, 0)
+		self.assertEqual(doc.proposal_contract_term_months, 12, "plazo inicial = max compromiso de líneas")
 
-	def test_term_exception_not_overwritten(self):
+	def test_term_manual_not_overwritten(self):
+		# Alt 4: el plazo es una decisión comercial. Un plazo provisto a mano NO se siembra ni se
+		# sobrescribe (ni al crear —no está vacío— ni en guardados posteriores).
 		self._set_econ(
 			self.company,
 			rules=[("Item", IT_BARE, "recurring", "Month", 1, 6)],
@@ -353,8 +354,24 @@ class TestEconomicOverhaul(unittest.TestCase):
 		)
 		doc = self._draft([IT_BARE], term=24)
 		doc.reload()
-		self.assertEqual(doc.proposal_contract_term_override, 1, "term fijado a mano marca excepción")
-		self.assertEqual(doc.proposal_contract_term_months, 24, "el recálculo no pisa la excepción")
+		self.assertEqual(doc.proposal_contract_term_months, 24, "plazo manual respetado al crear")
+		doc.save(ignore_permissions=True)  # guardado posterior
+		doc.reload()
+		self.assertEqual(doc.proposal_contract_term_months, 24, "un guardado posterior NO lo sobrescribe")
+
+	def test_term_below_commitment_warns_not_blocks(self):
+		# Alt 4: plazo < compromiso de línea → aviso NO bloqueante (no se auto-ajusta; el motor factura el
+		# compromiso completo por el horizonte).
+		self._set_econ(
+			self.company,
+			rules=[("Item", IT_BARE, "recurring", "Month", 1, 24)],
+			default_behavior="one_time",
+		)
+		doc = self._draft([IT_BARE], term=12)  # plazo comercial 12 < compromiso 24
+		ev = get_economic_evaluation(doc.name)
+		self.assertIn("contract_term_below_commitment", {w["code"] for w in ev.get("warnings", [])})
+		# No bloquea la formalización (coherencia por línea OK).
+		assert_economic_snapshot_complete(frappe.get_doc("Quotation", doc.name))
 
 	# ── versionado: preserva lo negociado, no re-deriva ──
 	def test_versioning_preserves_conditions_after_catalog_change(self):
@@ -423,7 +440,6 @@ class TestEconomicOverhaul(unittest.TestCase):
 		r.proposal_billing_interval_count = 1
 		r.proposal_commitment_months = 0
 		doc.proposal_contract_term_months = 0
-		doc.proposal_contract_term_override = 1
 		doc.save(ignore_permissions=True)
 		doc.reload()
 		with self.assertRaises(frappe.ValidationError):
@@ -501,7 +517,6 @@ class TestEconomicOverhaul(unittest.TestCase):
 		r.proposal_distribute_over_term = 1
 		r.proposal_commitment_months = 0
 		doc.proposal_contract_term_months = 0
-		doc.proposal_contract_term_override = 1
 		doc.save(ignore_permissions=True)
 		doc.reload()
 		with self.assertRaises(frappe.ValidationError):

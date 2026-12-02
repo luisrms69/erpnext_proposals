@@ -2,6 +2,26 @@
 
 ## [No liberado]
 
+### Changed — Plazo contractual como decisión comercial; se elimina el Custom Field `proposal_contract_term_override`
+
+El plazo contractual (`proposal_contract_term_months`, Int preexistente) pasa a tratarse como **decisión
+comercial**, no como consecuencia matemática de los compromisos de línea. Se **retira** el Custom Field
+`proposal_contract_term_override` (Quotation):
+
+- Se **siembra** como **valor inicial** una sola vez (al crear y si está vacío), **después** de materializar
+  las condiciones: = **máximo compromiso** por línea, o el **default de Company** si no hay compromisos
+  (`_seed_contract_term`, reemplaza a `_detect_term_override` + `_default_contract_term` + `_compute_contract_term`).
+- La preventa lo **modifica libremente**; un guardado posterior **nunca** lo sobrescribe.
+- Si un compromiso de línea **supera** el plazo contractual → **aviso NO bloqueante**
+  (`contract_term_below_commitment`) en la evaluación económica; **no** se auto-ajusta ni se bloquea la
+  formalización. El motor factura el compromiso completo (horizonte = max(term, max_commitment, …)).
+- Versionado: el plazo se hereda como valor (`no_copy=0`); no se re-siembra ni recalcula → preservado.
+  Formalización: congelado por docstatus. Integridad de cálculos intacta.
+
+Sin migración de datos (el valor del plazo se conserva; el flag retirado queda huérfano inerte en dev,
+nunca estuvo en producción). Reduce la superficie de Custom Fields nativos. Pruebas:
+`test_term_manual_not_overwritten`, `test_term_below_commitment_warns_not_blocks`. Suite 885 OK.
+
 ### Removed — Custom Field `proposal_distribute_over_term` a nivel **Item**
 
 Se retira el Custom Field `proposal_distribute_over_term` de **Item** (nativo): la distribución a nivel Item

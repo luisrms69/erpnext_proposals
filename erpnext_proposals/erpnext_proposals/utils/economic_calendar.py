@@ -966,6 +966,27 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			}
 		)
 
+	# Alt 4: el plazo contractual es una DECISIÓN COMERCIAL (no se auto-ajusta al compromiso). Aviso NO
+	# bloqueante si algún compromiso de línea SUPERA el plazo contractual: el motor igual factura el
+	# compromiso completo (horizonte = max(term, max_commitment, …)); solo se informa la incoherencia para
+	# que la preventa la revise/ajuste si procede. `base_term` es el plazo contractual del documento.
+	_max_line_commitment = 0
+	for _r in doc.get("items") or []:
+		_max_line_commitment = max(_max_line_commitment, cint(_r.get("proposal_commitment_months")))
+	for _r in doc.get("required_items") or []:
+		_max_line_commitment = max(_max_line_commitment, cint(_r.get("commitment_months")))
+	if 0 < cint(base_term) < _max_line_commitment:
+		warnings.append(
+			{
+				"code": "contract_term_below_commitment",
+				"message": _(
+					"El plazo contractual ({0} meses) es inferior al mayor compromiso de línea ({1} meses). "
+					"No se ajusta automáticamente (el plazo es una decisión comercial); el cálculo factura el "
+					"compromiso completo. Revisa si el plazo debe actualizarse."
+				).format(cint(base_term), _max_line_commitment),
+			}
+		)
+
 	model = {
 		"quotation": doc.name,
 		"proposal_title": doc.get("proposal_title") or doc.get("title"),

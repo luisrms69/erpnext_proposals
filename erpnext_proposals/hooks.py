@@ -117,7 +117,6 @@ fixtures = [
 					"proposal_sow_print_format",
 					"proposal_commitment_months",
 					"proposal_economic_state",
-					"proposal_contract_term_override",
 					"proposal_distribute_over_term",
 					"proposal_data_section",
 					"proposal_data_col",
