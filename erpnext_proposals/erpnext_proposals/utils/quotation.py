@@ -385,6 +385,14 @@ SRC_RULE = "company_rule"
 SRC_DEFAULT = "company_default"
 SRC_INHERITED = "inherited"
 
+# Estado económico consolidado del renglón (Quotation Item, campo `proposal_economic_state`): derivado
+# automáticamente / heredado por versionado / excepción comercial manual. Sustituye a los antiguos
+# proposal_economic_source + proposal_economic_override. Los Required Items (DocType propio) NO se
+# consolidan: conservan economic_source + economic_override.
+STATE_DERIVED = "derived"
+STATE_INHERITED = "inherited"
+STATE_EXCEPTION = "exception"
+
 
 def _resolve_economic(item_code: str, company: str | None) -> tuple:
 	"""Resuelve condiciones económicas de un Item y su ORIGEN. Fuente única de la precedencia (ADR-0018).
@@ -1222,33 +1230,60 @@ def _apply_external_cost(row, ec, prefix: str) -> None:
 
 
 def _materialize_row_economic(
-	row, company, before_row, force, *, item_field, b, i, c, m, src, ovr, dist
+	row, company, before_row, force, *, item_field, b, i, c, m, dist, state=None, src=None, ovr=None
 ) -> None:
 	"""Materializa (o preserva) la economía de UNA fila. Reglas del overhaul NCE:
 
-	- **Item swap** (``item_field`` cambió vs el guardado previo): limpia condiciones + origen + override
-	  y re-deriva desde cero (precisión A: una excepción del producto anterior NUNCA se traslada).
-	- **Edición manual en Borrador** (la preventa cambió un campo económico y la fila no es override ni
-	  heredada): marca ``override`` para preservar la excepción (no se vuelve a re-derivar).
-	- **Override o heredado por versionado**: no se re-deriva (``force`` refresca solo lo heredado, nunca
-	  un override manual).
+	- **Item swap** (``item_field`` cambió vs el guardado previo): limpia condiciones + estado y re-deriva
+	  desde cero (precisión A: una excepción del producto anterior NUNCA se traslada).
+	- **Edición manual en Borrador** (la preventa cambió un campo económico y la fila no es excepción ni
+	  heredada): marca la fila como **excepción** para preservarla (no se vuelve a re-derivar).
+	- **Excepción o heredado por versionado**: no se re-deriva (``force`` refresca solo lo heredado, nunca
+	  una excepción manual).
 	- En cualquier otro caso (auto): **re-deriva en cada guardado** -> corrige el staleness al cambiar el
-	  Item/reglas/default. Sin resolución -> deja vacío (el gate de formalización bloquea; sin one_time)."""
+	  Item/reglas/default. Sin resolución -> deja vacío (el gate de formalización bloquea; sin one_time).
+
+	**Representación del estado:** Quotation Item usa un único ``state`` (``proposal_economic_state`` ∈
+	derived/inherited/exception); los Required Items (DocType PROPIO, fuera de la consolidación) conservan
+	``src`` (``economic_source``) + ``ovr`` (``economic_override``). Pasar exactamente uno de los dos modos."""
 	item_code = row.get(item_field)
 	if not item_code:
 		return
+
+	def _is_inherited():
+		return row.get(state) == STATE_INHERITED if state else row.get(src) == SRC_INHERITED
+
+	def _is_exception():
+		return row.get(state) == STATE_EXCEPTION if state else bool(row.get(ovr))
+
+	def _set_exception():
+		row.set(state, STATE_EXCEPTION) if state else row.set(ovr, 1)
+
+	def _clear_state():
+		if state:
+			row.set(state, "")
+		else:
+			row.set(src, "")
+			row.set(ovr, 0)
+
+	def _set_derived(resolved_source):
+		if state:
+			row.set(state, STATE_DERIVED)
+		else:
+			row.set(src, resolved_source)
+			row.set(ovr, 0)
+
 	if before_row is not None and before_row.get(item_field) != item_code:
-		# Item sustituido: borrar toda condición previa y su override (no arrastrar excepción obsoleta).
-		for f in (b, i, m, src):
+		# Item sustituido: borrar toda condición previa y su estado (no arrastrar excepción obsoleta).
+		for f in (b, i, m):
 			row.set(f, "")
 		row.set(c, 0)
-		row.set(ovr, 0)
 		row.set(dist, 0)
-	elif before_row is not None and not row.get(ovr) and row.get(src) != SRC_INHERITED:
+		_clear_state()
+	elif before_row is not None and not _is_exception() and not _is_inherited():
 		if any(before_row.get(f) != row.get(f) for f in (b, i, c, m, dist)):
-			row.set(ovr, 1)  # excepción comercial capturada por la preventa (incluye distribución)
-	skip = bool(row.get(ovr)) or (not force and row.get(src) == SRC_INHERITED)
-	if skip:
+			_set_exception()  # excepción comercial capturada por la preventa (incluye distribución)
+	if _is_exception() or (not force and _is_inherited()):
 		return
 	behavior, interval, count, source, distribute = _resolve_economic(item_code, company)
 	if behavior:
@@ -1256,15 +1291,16 @@ def _materialize_row_economic(
 		row.set(i, interval or "")
 		row.set(c, int(count or 0))
 		row.set(m, cint(_commitment_for_item(item_code, company) or 0))
-		row.set(src, source)
 		row.set(dist, int(bool(distribute)))
+		_set_derived(source)
 	else:
 		# No resoluble: sin one_time implícito. Vacío -> assert_economic_snapshot_complete bloquea.
-		for f in (b, i, src):
+		for f in (b, i):
 			row.set(f, "")
 		row.set(c, 0)
 		row.set(m, 0)
 		row.set(dist, 0)
+		_clear_state()
 
 
 def _materialize_economic_behavior(doc, force: bool = False) -> None:
@@ -1290,9 +1326,8 @@ def _materialize_economic_behavior(doc, force: bool = False) -> None:
 			i="proposal_billing_interval",
 			c="proposal_billing_interval_count",
 			m="proposal_commitment_months",
-			src="proposal_economic_source",
-			ovr="proposal_economic_override",
 			dist="proposal_distribute_over_term",
+			state="proposal_economic_state",
 		)
 	rmap = {r.name: r for r in (before.get("required_items") or [])} if before else {}
 	for row in doc.get("required_items") or []:

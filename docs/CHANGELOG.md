@@ -2,6 +2,34 @@
 
 ## [No liberado]
 
+### Changed — Consolidación del estado económico por renglón en un único Custom Field
+
+Los dos Custom Fields de `Quotation Item` `proposal_economic_source` (Select) y `proposal_economic_override`
+(Check) se **sustituyen por uno solo**, `proposal_economic_state` (Select: `derived` / `inherited` /
+`exception`), bajo la nueva política global de Custom Fields (autorización previa expresa). Motivos: reducir
+la superficie de Custom Fields sobre DocTypes nativos (2 → 1) y simplificar el modelo, conservando el
+comportamiento funcional:
+
+- **derived**: condiciones resueltas automáticamente (Item → regla Company → default Company). Se elimina
+  la **trazabilidad de origen fino** (item/regla/default) por no tener función operativa.
+- **inherited**: condiciones heredadas por versionado — la materialización **no las re-deriva** (preserva lo
+  negociado aunque cambien Item/reglas/default).
+- **exception**: excepción comercial capturada en Borrador — **no se re-deriva** (se respeta la edición
+  manual). El único indicador que se conserva en la Rentabilidad es el **badge de excepción** (operativo).
+
+La resolución automática (`_resolve_economic`), la detección de excepción manual, la limpieza al sustituir
+el Item, el plazo contractual y la herencia por versionado se preservan íntegros. Los **Required Items**
+(`Proposal Required Item`, DocType **propio**) **no** se consolidan: conservan `economic_source` +
+`economic_override`. Documentos históricos (estado vacío) se tratan como no-excepción y no se re-derivan si
+están formalizados. Pruebas: edición de fila heredada, excepción manual, swap de Item, herencia por versión,
+genérico multi-tipo. Suite completa 884 OK.
+
+**Sustitución de los campos anteriores:** `proposal_economic_source` y `proposal_economic_override` dejan de
+usarse y se retiran del fixture/allowlist; en sites existentes quedan como Custom Fields **huérfanos inertes**
+(ninguna lógica los lee). Su eliminación de la BD y la migración de datos históricos (`source`/`override` →
+`state`) es un **patch idempotente**, **responsabilidad del desarrollador** y **no destructivo-automático**
+(requiere autorización explícita); no se ejecuta como parte de este cambio.
+
 ### Added — El esfuerzo de las tareas operativas entra en la evaluación económica (ADR-0027)
 
 Toda actividad ejecutable que Proposals determina generar en el Project ahora tiene su **contraparte en la

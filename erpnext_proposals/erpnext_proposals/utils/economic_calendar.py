@@ -263,26 +263,6 @@ def group_label(behavior: str) -> str:
 	return GROUP_LABELS.get(behavior, "NRC")
 
 
-_SOURCE_LABELS = {
-	"item": "Item",
-	"company_rule": "Regla de Company",
-	"company_default": "Predeterminado de Company",
-	"inherited": "Heredado de versión previa",
-}
-
-
-def economic_source_label(source: str | None, override=0) -> str:
-	"""Etiqueta legible del ORIGEN de las condiciones económicas de una línea para «Vista previa rentabilidad»
-	(overhaul NCE). Una excepción manual se marca explícitamente; un origen vacío (documento histórico sin
-	trazabilidad) se muestra como «Histórico / no especificado» — nunca aparenta que el Item traía la
-	condición cuando provino del default de la Company."""
-	if int(override or 0):
-		return _("Excepción comercial")
-	if not source:
-		return _("Histórico / no especificado")
-	return _(_SOURCE_LABELS.get(source, source))
-
-
 def _cadence_label(interval: str | None, count: int | None) -> str:
 	c = count or 1
 	unit = {
@@ -648,8 +628,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		revenue_amt,
 		ext_rate,
 		ext_source,
-		source="",
-		override=0,
+		economic_state="",
 		distribute=False,
 	):
 		grp = group_label(behavior)
@@ -753,11 +732,9 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			# Overhaul NCE: línea one_time cuyo importe TOTAL se PROYECTA distribuido en el plazo (no Mes 0 ni
 			# recurrente que multiplica). El PF la muestra distinto (no como "pagos obligatorios").
 			"distributed": bool(is_distributed),
-			# Overhaul NCE: ORIGEN de las condiciones económicas de la línea + si fue excepción manual, para la
-			# trazabilidad en «Vista previa rentabilidad» (nunca aparentar que el Item traía la condición).
-			"economic_source": source or "",
-			"economic_override": int(override or 0),
-			"economic_source_label": economic_source_label(source, override),
+			# Overhaul NCE: indicador OPERATIVO de EXCEPCIÓN comercial (la línea tuvo condiciones económicas
+			# cambiadas a mano en Borrador). La trazabilidad de ORIGEN se retiró por no tener función operativa.
+			"economic_exception": (economic_state or "") == "exception",
 			"occurrences": n,
 			"impact_periods": list(occ),
 			"impact_label": impact_label,
@@ -823,8 +800,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			revenue,
 			ext_rate,
 			ext_source,
-			row.get("proposal_economic_source"),
-			row.get("proposal_economic_override"),
+			row.get("proposal_economic_state"),
 			_effective_distribute(
 				row,
 				row.item_code,
@@ -867,8 +843,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			0.0,
 			ext_rate,
 			ext_source,
-			row.get("economic_source"),
-			row.get("economic_override"),
+			("exception" if row.get("economic_override") else ""),
 			_effective_distribute(
 				row, row.item, is_frozen, company, "economic_behavior", "distribute_over_term"
 			),

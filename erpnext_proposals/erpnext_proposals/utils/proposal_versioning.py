@@ -423,14 +423,15 @@ def create_new_proposal_version(quotation_name: str, reason: str, summary: str =
 		values[parent_field] = [_copy_row(child_doctype, r) for r in (old.get(parent_field) or [])]
 
 	# Overhaul NCE / precisión B: las condiciones económicas negociadas se HEREDAN como valor y se marcan
-	# con origen ``inherited`` para que la materialización de la nueva versión NO las re-derive (se preservan
-	# aunque luego cambien el Item, las reglas o los defaults de Company). No se marcan como override manual
-	# (``*_override = 0``): no eran excepciones comerciales, son herencia de versión. Solo las filas que YA
-	# traían un comportamiento resuelto; una fila sin comportamiento se re-deriva normal en la nueva versión.
+	# como ``inherited`` para que la materialización de la nueva versión NO las re-derive (se preservan
+	# aunque luego cambien el Item, las reglas o los defaults de Company). NO son excepciones comerciales,
+	# son herencia de versión. Solo las filas que YA traían un comportamiento resuelto; una fila sin
+	# comportamiento se re-deriva normal en la nueva versión.
+	# Quotation Item: estado consolidado ``proposal_economic_state = inherited`` (sustituye source+override).
+	# Required Items (DocType propio, fuera de la consolidación): conservan economic_source/economic_override.
 	for row in values.get("items") or []:
 		if row.get("proposal_economic_behavior"):
-			row["proposal_economic_source"] = "inherited"
-			row["proposal_economic_override"] = 0
+			row["proposal_economic_state"] = "inherited"
 	for row in values.get("required_items") or []:
 		if row.get("economic_behavior"):
 			row["economic_source"] = "inherited"

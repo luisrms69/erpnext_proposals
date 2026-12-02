@@ -217,7 +217,7 @@ class TestEconomicOverhaul(unittest.TestCase):
 		doc = self._draft([IT_EXPLICIT])
 		r = self._row(doc, IT_EXPLICIT)
 		self.assertEqual(r.proposal_economic_behavior, "recurring")
-		self.assertEqual(r.proposal_economic_source, "item")
+		self.assertEqual(r.proposal_economic_state, "derived")
 
 	def test_source_company_rule_item(self):
 		self._set_econ(
@@ -229,7 +229,7 @@ class TestEconomicOverhaul(unittest.TestCase):
 			_resolve_economic(IT_BARE, self.company), ("recurring", "Month", 1, "company_rule", False)
 		)
 		doc = self._draft([IT_BARE])
-		self.assertEqual(self._row(doc, IT_BARE).proposal_economic_source, "company_rule")
+		self.assertEqual(self._row(doc, IT_BARE).proposal_economic_state, "derived")
 
 	def test_source_company_rule_group(self):
 		self._set_econ(
@@ -247,7 +247,7 @@ class TestEconomicOverhaul(unittest.TestCase):
 		)
 		doc = self._draft([IT_BARE])
 		r = self._row(doc, IT_BARE)
-		self.assertEqual(r.proposal_economic_source, "company_default")
+		self.assertEqual(r.proposal_economic_state, "derived")
 		self.assertEqual(r.proposal_commitment_months, 12)
 
 	def test_precedence_item_beats_rule_beats_default(self):
@@ -283,7 +283,7 @@ class TestEconomicOverhaul(unittest.TestCase):
 	def test_manual_exception_preserved_across_saves(self):
 		self._set_econ(self.company, default_behavior="recurring", d_interval="Month", d_count=1, d_commit=12)
 		doc = self._draft([IT_BARE])
-		self.assertEqual(self._row(doc, IT_BARE).proposal_economic_source, "company_default")
+		self.assertEqual(self._row(doc, IT_BARE).proposal_economic_state, "derived")
 		# La preventa modifica la condición en Borrador (excepción comercial).
 		self._row(doc, IT_BARE).proposal_economic_behavior = "one_time"
 		self._row(doc, IT_BARE).proposal_billing_interval = ""
@@ -291,7 +291,7 @@ class TestEconomicOverhaul(unittest.TestCase):
 		doc.save(ignore_permissions=True)
 		doc.reload()
 		r = self._row(doc, IT_BARE)
-		self.assertEqual(r.proposal_economic_override, 1, "la edición manual marca override")
+		self.assertEqual(r.proposal_economic_state, "exception", "la edición manual marca excepción")
 		self.assertEqual(r.proposal_economic_behavior, "one_time")
 		# Un guardado posterior (recalcular) NO revierte la excepción.
 		doc.save(ignore_permissions=True)
@@ -306,7 +306,7 @@ class TestEconomicOverhaul(unittest.TestCase):
 		r.proposal_commitment_months = 99
 		doc.save(ignore_permissions=True)
 		doc.reload()
-		self.assertEqual(self._row(doc, IT_EXPLICIT).proposal_economic_override, 1)
+		self.assertEqual(self._row(doc, IT_EXPLICIT).proposal_economic_state, "exception")
 		# Sustituir el Item de la MISMA fila por uno bare (resuelve default one_time).
 		swap_row = self._row(doc, IT_EXPLICIT)
 		swap_row.item_code = IT_BARE
@@ -314,10 +314,10 @@ class TestEconomicOverhaul(unittest.TestCase):
 		doc.save(ignore_permissions=True)
 		doc.reload()
 		r = next(x for x in doc.items if x.item_code == IT_BARE)
-		self.assertEqual(r.proposal_economic_override, 0, "el swap limpia el override anterior")
+		self.assertNotEqual(r.proposal_economic_state, "exception", "el swap limpia la excepción anterior")
 		self.assertEqual(r.proposal_economic_behavior, "one_time", "condiciones nuevas desde cero")
 		self.assertEqual(r.proposal_commitment_months, 0, "no arrastra el 99 del producto anterior")
-		self.assertEqual(r.proposal_economic_source, "company_default")
+		self.assertEqual(r.proposal_economic_state, "derived")
 
 	def test_staleness_fixed_on_item_master_change(self):
 		self._set_econ(self.company, default_behavior="recurring", d_interval="Month", d_count=1, d_commit=6)
@@ -371,12 +371,40 @@ class TestEconomicOverhaul(unittest.TestCase):
 		self.__class__._quotations.append(vname)
 		v = frappe.get_doc("Quotation", vname)
 		r = self._row(v, IT_BARE)
-		self.assertEqual(r.proposal_economic_source, "inherited", "marcada como heredada por versionado")
-		self.assertEqual(r.proposal_economic_override, 0, "no es una excepción manual artificial")
+		self.assertEqual(r.proposal_economic_state, "inherited", "marcada como heredada por versionado")
+		self.assertNotEqual(r.proposal_economic_state, "exception", "no es una excepción manual artificial")
 		self.assertEqual(
 			r.proposal_economic_behavior, "recurring", "conserva lo negociado pese al cambio de default"
 		)
 		self.assertEqual(r.proposal_commitment_months, 12)
+
+	def test_manual_edit_of_inherited_row_is_preserved(self):
+		# Requisito 3: una fila HEREDADA (state=inherited) editada a mano en Borrador conserva su edición y
+		# NO se re-deriva. Mantiene la etiqueta "inherited" (no se promueve a "exception"): un renglón heredado
+		# es "no tocar", igual que antes de la consolidación.
+		from erpnext_proposals.erpnext_proposals.utils.proposal_versioning import create_new_proposal_version
+
+		self._set_econ(self.company, default_behavior="recurring", d_interval="Month", d_count=1, d_commit=12)
+		doc = self._draft([IT_BARE])
+		doc.flags.ignore_mandatory = True
+		doc.submit()
+		frappe.db.set_value("Quotation", doc.name, "workflow_state", "Rechazada", update_modified=False)
+		vname = create_new_proposal_version(doc.name, reason="test", summary="s")
+		self.__class__._quotations.append(vname)
+		v = frappe.get_doc("Quotation", vname)
+		self.assertEqual(self._row(v, IT_BARE).proposal_economic_state, "inherited")
+		# La preventa edita a mano la condición de la fila heredada.
+		self._row(v, IT_BARE).proposal_commitment_months = 36
+		v.save(ignore_permissions=True)
+		v.reload()
+		r = self._row(v, IT_BARE)
+		self.assertEqual(
+			r.proposal_commitment_months, 36, "la edición manual de la fila heredada se preserva"
+		)
+		self.assertEqual(r.proposal_economic_behavior, "recurring", "no se re-deriva")
+		self.assertEqual(
+			r.proposal_economic_state, "inherited", "sigue heredada (no se re-deriva ni se pisa)"
+		)
 
 	# ── formalización: incoherencia / incompletitud bloquean ──
 	def test_unresolved_blocks_formalization(self):
