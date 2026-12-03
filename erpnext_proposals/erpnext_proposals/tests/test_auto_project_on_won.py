@@ -452,6 +452,49 @@ class TestAutoProjectOnWon(unittest.TestCase):
 		self.assertTrue(so)
 		self.assertEqual(frappe.get_doc("Sales Order", so).docstatus, 1, "OV formalizada")
 
+	def test_so_cost_center_authoritative_over_company_default(self):
+		"""Regresión (fallo de CI): si la Company declara un centro de costo por defecto DISTINTO al de la
+		propuesta, el mapeo nativo pre-asigna ESE default a los renglones de la OV y el hook (fill-if-empty)
+		no lo corrige. La OV creada automáticamente debe IMPONER el CC de la propuesta en cabecera y renglones.
+		Reproduce el escenario del sitio fresco de CI (Company.cost_center seteado por create_default_cost_center,
+		distinto al leaf que devuelve get_test_cost_center)."""
+		abbr = frappe.get_cached_value("Company", self.company, "abbr")
+		root = frappe.db.get_value("Cost Center", {"company": self.company, "is_group": 1}, "name")
+		alt = f"_AW Default CC - {abbr}"
+		created = False
+		if not frappe.db.exists("Cost Center", alt):
+			frappe.get_doc(
+				{
+					"doctype": "Cost Center",
+					"cost_center_name": "_AW Default CC",
+					"parent_cost_center": root,
+					"company": self.company,
+					"is_group": 0,
+				}
+			).insert(ignore_permissions=True)
+			created = True
+		self.assertNotEqual(alt, self.cc)  # precondición: el default difiere del CC de la propuesta
+		prev_default = frappe.db.get_value("Company", self.company, "cost_center")
+		frappe.db.set_value("Company", self.company, "cost_center", alt)
+		try:
+			self._set_so_toggles(self.company, create=True, submit=False)
+			q = self._won()
+			auto_create_project_on_won(q)
+			self._track_project(q)
+			so_doc = frappe.get_doc("Sales Order", self._so_for(q))
+			self.assertEqual(so_doc.cost_center, self.cc, "cabecera = CC de la propuesta")
+			self.assertTrue(
+				all(it.cost_center == self.cc for it in so_doc.items),
+				"renglones = CC de la propuesta (no el default de Company)",
+			)
+		finally:
+			frappe.db.set_value("Company", self.company, "cost_center", prev_default or "")
+			if created:
+				try:
+					frappe.delete_doc("Cost Center", alt, force=True, ignore_permissions=True)
+				except Exception:
+					pass
+
 	def test_so_idempotent_retry(self):
 		self._set_so_toggles(self.company, create=True)
 		q = self._won()
