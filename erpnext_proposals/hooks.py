@@ -347,7 +347,7 @@ scheduler_events = {
 # Testing
 # -------
 
-# before_tests = "erpnext_proposals.install.before_tests"
+before_tests = "erpnext_proposals.erpnext_proposals.install.before_tests"
 
 # Extend DocType Class
 # ------------------------------

@@ -26,6 +26,8 @@
   "duration_sensitivity_up_percent",
   "automation_on_won_section",
   "auto_create_project_on_won",
+  "auto_create_sales_order_on_won",
+  "auto_submit_sales_order_on_won",
   "send_won_notification_email",
   "won_notification_email",
   "won_notification_email_template"
@@ -177,6 +179,21 @@
    "fieldtype": "Check",
    "hidden": 1,
    "label": "Crear Proyecto automáticamente (deprecado)"
+  },
+  {
+   "default": "1",
+   "description": "Si está activo, al ganar la propuesta se crea automáticamente la Orden de Venta (mapeo nativo de ERPNext) en un job posterior al commit, en BORRADOR. Acción INDEPENDIENTE de la creación del Project y del correo. Si está desactivado, la OV se crea manualmente con el botón nativo. ON por defecto.",
+   "fieldname": "auto_create_sales_order_on_won",
+   "fieldtype": "Check",
+   "label": "Generar automáticamente Orden de Venta"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.auto_create_sales_order_on_won",
+   "description": "Si está activo (y la generación automática también), la Orden de Venta creada se FORMALIZA (submit) respetando las validaciones nativas de ERPNext. Si la formalización falla, la OV se conserva en BORRADOR. OFF por defecto.",
+   "fieldname": "auto_submit_sales_order_on_won",
+   "fieldtype": "Check",
+   "label": "Formalizar automáticamente Orden de Venta"
   },
   {
    "default": "0",
