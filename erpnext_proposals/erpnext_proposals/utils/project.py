@@ -313,6 +313,16 @@ def _maybe_create_sales_order_on_won(quotation_name: str) -> None:
 	frappe.flags.mute_messages = True  # asignación silenciosa de project/cost_center en operación normal
 	try:
 		so = make_sales_order(quotation_name)
+		# Centro de costo de la propuesta: AUTORITATIVO en la OV creada automáticamente. Se fija en cabecera y
+		# renglones aquí (en la creación), porque el mapeo nativo / el validate de ERPNext pre-asignan a los
+		# renglones el centro de costo por defecto de la Company (que puede diferir del de la propuesta). El hook
+		# `_sync_project_from_quotation` NO sobrescribe un CC explícito de renglón (ver test_cost_center_guard),
+		# por eso la autoridad se aplica en este punto de creación automática, no en el hook.
+		pcc = quotation.get("proposal_cost_center")
+		if pcc:
+			so.cost_center = pcc
+			for _it in so.items:
+				_it.cost_center = pcc
 		# delivery_date: en la GUI la captura el usuario; en el handoff automático se fija un default
 		# neutro (= fecha del documento) para poder insertar el BORRADOR. El usuario lo ajusta antes de
 		# formalizar. Sin esto, `validate_delivery_date` nativo bloquea el insert («Please enter Delivery Date»).

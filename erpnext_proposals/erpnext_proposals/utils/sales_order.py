@@ -26,16 +26,12 @@ def _sync_project_from_quotation(doc):
 	if not doc.project and proposal_project and frappe.db.exists("Project", proposal_project):
 		doc.project = proposal_project
 
-	# Fill SO.cost_center (header) y propaga a los renglones. Para una OV GENERADA desde una propuesta
-	# (este hook solo actúa cuando hay `prevdoc_docname`), el centro de costo de la propuesta es
-	# AUTORITATIVO: se fuerza en cada renglón para que coincida con la cabecera. Así se evita que el
-	# centro de costo por defecto de la Company —que ERPNext pre-asigna por renglón— diverja del de la
-	# propuesta (cabecera con el CC de la propuesta y renglones con el default de Company).
+	# Fill SO.cost_center (header) and propagate to items
 	if proposal_cost_center:
 		if not doc.cost_center:
 			doc.cost_center = proposal_cost_center
 		for item in doc.items:
-			if item.cost_center != proposal_cost_center:
+			if not item.cost_center:
 				item.cost_center = proposal_cost_center
 
 	# Ensure Project.cost_center matches if project exists
