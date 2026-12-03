@@ -98,15 +98,29 @@ def _get_tax_account(company: str) -> str:
 class TestQuotationFiscalTaxes(unittest.TestCase):
 	# ── Tests estructurales (siempre corren; no dependen del fixture fiscal) ──────────
 
-	def test_erpnext_proposals_does_not_hook_sales_invoice(self):
-		"""erpnext_proposals NO debe registrar ningún doc_event de Sales Invoice → impacto cero."""
+	def test_erpnext_proposals_does_not_touch_sales_invoice_fiscal_flow(self):
+		"""erpnext_proposals solo engancha Sales Invoice en ``validate`` (propagación del Project de la
+		Subscription recurrente, ADR-0029); NO toca ``before_validate`` → impacto CERO en el flujo FISCAL
+		de facturacion_mexico, que resuelve su STCT en ``before_validate``."""
 		from erpnext_proposals import hooks
 
+		si_events = hooks.doc_events.get("Sales Invoice", {})
+		# No debe registrar NINGÚN before_validate sobre Sales Invoice (ahí vive el flujo fiscal de fm).
 		self.assertNotIn(
-			"Sales Invoice",
-			hooks.doc_events,
-			"erpnext_proposals no debe enganchar Sales Invoice (impacto cero en el flujo fiscal).",
+			"before_validate",
+			si_events,
+			"erpnext_proposals no debe tocar el before_validate fiscal de Sales Invoice.",
 		)
+		# Si engancha SI, es EXCLUSIVAMENTE la propagación de Project en validate (no fiscal, ADR-0029).
+		validate = si_events.get("validate", [])
+		if isinstance(validate, str):
+			validate = [validate]
+		for h in validate:
+			self.assertIn(
+				"subscription.propagate_project_from_subscription",
+				h,
+				"El único hook de erpnext_proposals en Sales Invoice es la propagación de Project (ADR-0029).",
+			)
 
 	def test_fm_sales_invoice_before_validate_intact(self):
 		"""El hook before_validate de fm sobre Sales Invoice sigue registrado y apuntando a fm."""

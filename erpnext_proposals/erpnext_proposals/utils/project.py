@@ -203,31 +203,59 @@ def create_project_from_quotation(quotation_name: str):
 
 
 def auto_create_project_on_won(quotation_name: str) -> None:
-	"""Job post-commit (issue #39, Fase 1): crea el Project al ganar la propuesta **reutilizando**
-	``create_project_from_quotation`` (idempotente, con sus preflights, Project Type, materialización
-	Scope Items → Tasks y su modelo de permisos). No duplica lógica ni crea un segundo camino de generación.
+	"""Orquestador post-commit del **handoff operativo al ganar** (issue #39). Ejecuta en orden pasos
+	**INDEPENDIENTES**, cada uno **fail-soft**: (1) Project · (2) Sales Order (según Proposal Settings) ·
+	(3) correo de propuesta ganada. Un fallo en la generación/formalización de un documento **NO** aborta
+	los demás pasos ni impide el correo; cada fallo se registra (Error Log) y es reintentable sin duplicar
+	(guards por enlace existente). No crea un camino paralelo: reutiliza `create_project_from_quotation`,
+	el mapeo nativo `make_sales_order` y el enqueue de `won_notification`."""
+	# 1) Project — independiente.
+	try:
+		_create_project_on_won(quotation_name)
+	except Exception:
+		frappe.log_error(
+			title="erpnext_proposals: handoff — fallo al crear Project",
+			message=f"Quotation={quotation_name}\n{frappe.get_traceback()}",
+		)
+	# 2) Sales Order — independiente (según Proposal Settings).
+	try:
+		_maybe_create_sales_order_on_won(quotation_name)
+	except Exception:
+		frappe.log_error(
+			title="erpnext_proposals: handoff — fallo al crear/formalizar Sales Order",
+			message=f"Quotation={quotation_name}\n{frappe.get_traceback()}",
+		)
+	# 3) Correo — SIEMPRE, independiente de los pasos anteriores; nunca contiene información de fallos.
+	try:
+		from erpnext_proposals.erpnext_proposals.utils.workflow_validations import (
+			_maybe_enqueue_won_notification,
+		)
 
-	Guards re-chequeados en el job (el estado pudo cambiar entre encolar y ejecutar): solo actúa si la
-	Quotation sigue ``Ganada`` (``docstatus=1``) y no tiene ya un Project. **Fail-soft:** NO revierte la
-	transición ya commiteada; si un preflight bloquea (p. ej. fila ejecutable sin fase),
-	``create_project_from_quotation`` lanza ANTES de crear nada → no queda Project parcial y el fallo queda
-	visible por los mecanismos estándar de Frappe (Error Log / job fallido). El botón manual sigue de respaldo."""
+		doc = frappe.get_doc("Quotation", quotation_name)
+		_maybe_enqueue_won_notification(doc)
+	except Exception:
+		frappe.log_error(
+			title="erpnext_proposals: handoff — fallo al encolar correo ganada",
+			message=f"Quotation={quotation_name}\n{frappe.get_traceback()}",
+		)
+
+
+def _create_project_on_won(quotation_name: str) -> None:
+	"""Paso 1 del handoff: crea el Project **reutilizando** `create_project_from_quotation` (idempotente,
+	con preflights/Project Type/materialización). Guards re-chequeados (el estado pudo cambiar entre encolar
+	y ejecutar): solo actúa si la Quotation sigue `Ganada` (`docstatus=1`), no es addenda y no tiene ya un
+	Project. El botón manual sigue de respaldo."""
 	from erpnext_proposals.erpnext_proposals.utils.addendum import is_addendum_group
 
 	doc = frappe.get_doc("Quotation", quotation_name)
 	if doc.docstatus != 1 or doc.get("workflow_state") != "Ganada":
 		return
-	# Defensa en profundidad: aunque `_ensure_project_on_won` ya excluye addendas al encolar, el job
-	# revalida — una addenda nunca crea Project por esta vía.
 	if is_addendum_group(doc.proposal_group):
 		return
 	if doc.get("proposal_project") and frappe.db.exists("Project", doc.proposal_project):
 		return
 	res = create_project_from_quotation(quotation_name)
-	# Feedback confiable (proceso async): al crearse realmente el Project, notificar al usuario que disparó
-	# la transición (capturado en `frappe.session.user` al encolar). El cliente escucha este evento y muestra
-	# un aviso con enlace + nombre del Project. Si el usuario no está escuchando, el indicador del form (al
-	# recargar, con `proposal_project` ya poblado) cubre el caso. publish_realtime no escribe en BD.
+	# Feedback confiable (async): al crearse el Project, notificar al usuario que disparó la transición.
 	frappe.publish_realtime(
 		"erpnext_proposals_project_created",
 		{
@@ -238,17 +266,93 @@ def auto_create_project_on_won(quotation_name: str) -> None:
 		},
 		user=frappe.session.user,
 	)
-	# Notificación a PMO: SOLO después de crear y vincular el Project (issue #39, requisito de orden). Se
-	# encadena aquí —dentro del mismo job post-creación— en lugar de encolarse en paralelo en la transición,
-	# para garantizar que el correo vea el Project ya creado/vinculado. Reutiliza el gate y el enqueue
-	# existentes de `won_notification` (toggle/correo por Company + dedup por `job_id`): sin mecanismo nuevo y
-	# sin duplicar (este job es idempotente y retorna temprano si el Project ya existía).
-	from erpnext_proposals.erpnext_proposals.utils.workflow_validations import (
-		_maybe_enqueue_won_notification,
+
+
+def _existing_sales_order_for(quotation_name: str) -> str | None:
+	"""Nombre de una Sales Order (borrador o formalizada, NO cancelada) ya ligada a la Quotation por el mapeo
+	nativo (`Sales Order Item.prevdoc_docname`). Base del guard de idempotencia: cubre OV creadas por este
+	handoff, por reintentos o manualmente antes."""
+	return frappe.db.get_value(
+		"Sales Order Item", {"prevdoc_docname": quotation_name, "docstatus": ["<", 2]}, "parent"
 	)
 
-	doc.reload()
-	_maybe_enqueue_won_notification(doc)
+
+def _maybe_create_sales_order_on_won(quotation_name: str) -> None:
+	"""Paso 2 del handoff: crea la Sales Order por **mapeo nativo** (`make_sales_order`) según Proposal
+	Settings por Company. Idempotente: no crea si ya existe una OV ligada a la Quotation (manual o previa).
+	El `project` y el `cost_center` (cabecera + renglones) los fija el hook `validate` existente
+	(`_sync_project_from_quotation`) al insertar; la asignación es **silenciosa** (se mutea `msgprint` — los
+	errores reales se elevan por excepción, no se mutean). Enlaza Project↔SO aunque la OV quede en borrador.
+	Formalización opcional e independiente: si falla, la OV se conserva en borrador."""
+	from erpnext_proposals.erpnext_proposals.utils.addendum import is_addendum_group
+	from erpnext_proposals.erpnext_proposals.utils.sales_order import _link_project_to_sales_order
+
+	quotation = frappe.get_doc("Quotation", quotation_name)
+	if quotation.docstatus != 1 or quotation.get("workflow_state") != "Ganada":
+		return
+	if is_addendum_group(quotation.get("proposal_group")):
+		return
+	company = quotation.get("company")
+	if not company:
+		return
+	settings = frappe.db.get_value(
+		"Proposal Settings",
+		{"company": company},
+		["auto_create_sales_order_on_won", "auto_submit_sales_order_on_won"],
+		as_dict=True,
+	)
+	# Generación automática desactivada (o sin settings) → creación manual con el mecanismo existente.
+	if not settings or not settings.auto_create_sales_order_on_won:
+		return
+	if _existing_sales_order_for(quotation_name):
+		return  # idempotencia: ya hay OV ligada (manual, previa o de un reintento)
+
+	from erpnext.selling.doctype.quotation.quotation import make_sales_order
+
+	prev_mute = frappe.flags.mute_messages
+	frappe.flags.mute_messages = True  # asignación silenciosa de project/cost_center en operación normal
+	try:
+		so = make_sales_order(quotation_name)
+		# Centro de costo de la propuesta: AUTORITATIVO en la OV creada automáticamente. Se fija en cabecera y
+		# renglones aquí (en la creación), porque el mapeo nativo / el validate de ERPNext pre-asignan a los
+		# renglones el centro de costo por defecto de la Company (que puede diferir del de la propuesta). El hook
+		# `_sync_project_from_quotation` NO sobrescribe un CC explícito de renglón (ver test_cost_center_guard),
+		# por eso la autoridad se aplica en este punto de creación automática, no en el hook.
+		pcc = quotation.get("proposal_cost_center")
+		if pcc:
+			so.cost_center = pcc
+			for _it in so.items:
+				_it.cost_center = pcc
+		# delivery_date: en la GUI la captura el usuario; en el handoff automático se fija un default
+		# neutro (= fecha del documento) para poder insertar el BORRADOR. El usuario lo ajusta antes de
+		# formalizar. Sin esto, `validate_delivery_date` nativo bloquea el insert («Please enter Delivery Date»).
+		if not so.get("delivery_date"):
+			so.delivery_date = so.get("transaction_date") or frappe.utils.nowdate()
+		so.flags.ignore_permissions = True
+		so.insert(
+			ignore_permissions=True
+		)  # BORRADOR; el validate hook fija project + cost_center (+ renglones)
+	finally:
+		frappe.flags.mute_messages = prev_mute
+
+	_link_project_to_sales_order(so)  # enlace Project↔SO aunque quede en borrador
+
+	if settings.auto_submit_sales_order_on_won:
+		# Savepoint explícito: a nivel top-level Frappe NO revierte automáticamente un submit fallido (el
+		# `docstatus=1` ya se escribió antes de `on_submit`). Revertimos solo el submit para conservar el
+		# BORRADOR ya insertado (el savepoint se toma DESPUÉS del insert, por lo que la OV draft persiste).
+		savepoint = "ep_handoff_so_submit"
+		frappe.db.savepoint(savepoint)
+		try:
+			so.submit()
+		except Exception:
+			# Formalización independiente: si falla, la OV se conserva en borrador; error registrado.
+			frappe.db.rollback(save_point=savepoint)
+			so.reload()
+			frappe.log_error(
+				title="erpnext_proposals: handoff — fallo al formalizar Sales Order (se conserva en borrador)",
+				message=f"Quotation={quotation_name} SalesOrder={so.name}\n{frappe.get_traceback()}",
+			)
 
 
 def _origin_display(row) -> tuple:
@@ -310,6 +414,42 @@ def _assign_scope_task(task_name: str, scope_item_code: str | None) -> None:
 		frappe.db.get_value("Scope Item", scope_item_code, "default_assignee"),
 		context=f"scope_item={scope_item_code}",
 	)
+
+
+def operative_occurrences(quotation) -> list:
+	"""Lógica ÚNICA (solo lectura) que determina las **actividades operativas** que Proposals genera
+	automáticamente: cada ocurrencia de Item **VENDIDO** sin alcance ejecutable propio produce **una**
+	actividad operativa «Entregar — <item>» (ADR-0025), sin crear Scope Items.
+
+	Extraída del bucle de materialización para que la consuman por igual la **generación de Project**
+	(crea la Task) y la **evaluación económica** (la lista como esfuerzo), garantizando que ambas vean el
+	MISMO conjunto desde una sola definición (no un mecanismo paralelo). Devuelve
+	``[{source_row, item_code, subject, hours}]``. Las horas son **0** (el esfuerzo operativo todavía no se
+	parametriza ni se congela). No escribe nada; sirve en Borrador, En Revisión y al generar el Project."""
+	from erpnext_proposals.erpnext_proposals.utils.quotation import _source_rows
+
+	# Mismo criterio de "fila ejecutable" que `_validate_scope_for_project` (include_in_proposal O interna de
+	# costo), pero SIN sus validaciones que lanzan: esta función corre también en la evaluación (Borrador).
+	# Un `source_row` con ≥1 hija ejecutable YA tiene alcance → no genera operativa.
+	rows_with_children = {
+		r.source_row
+		for r in (quotation.get("quotation_scope_items") or [])
+		if r.include_in_proposal or r.is_internal_cost_task
+	}
+	out = []
+	for src in _source_rows(quotation):
+		if src["source_type"] != "sold" or src["source_row"] in rows_with_children:
+			continue
+		item_name, _q, _u = _origin_display(frappe._dict(src))
+		out.append(
+			{
+				"source_row": src["source_row"],
+				"item_code": src["item_code"],
+				"subject": _("Entregar") + f" — {item_name or src['item_code']}",
+				"hours": 0.0,
+			}
+		)
+	return out
 
 
 def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
@@ -406,11 +546,9 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	# materializaciones de cada scope_code, para el fallback único (sin last-wins ni regla cross-item).
 	task_by_row_scope: dict = {}
 	task_by_scope_all: dict = {}
-	rows_with_children: set = set()  # source_rows que materializaron ≥1 Task hija de scope
 
 	for row in exec_rows:
 		parent = _item_parent_task(row.source_row, row.get("item_code"))
-		rows_with_children.add(row.source_row)
 		# Idempotencia de la hija: por referencia guardada o por trazabilidad.
 		if row.project_task and frappe.db.exists("Task", row.project_task):
 			task_name = row.project_task
@@ -478,36 +616,35 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 			task_by_row_scope[(row.get("source_row"), row.scope_item)] = task_name
 			task_by_scope_all.setdefault(row.scope_item, []).append(task_name)
 
-	# ── Task operativa inicial: ocurrencia VENDIDA sin ninguna hija de scope ejecutable ──
-	# Una Task hija operativa bajo el padre-Item, SIN crear Scope Items artificiales. No aplica a Required
-	# (los insumos internos no generan padre). Idempotente por (project, source_quotation_item_row, is_group=0).
-	for src in occ_rows:
-		if src["source_type"] != "sold" or src["source_row"] in rows_with_children:
-			continue
-		parent = _item_parent_task(src["source_row"])
+	# ── Task operativa inicial: una por cada actividad operativa de la lógica COMPARTIDA ──
+	# `operative_occurrences` es la MISMA función que consume la evaluación económica (una sola definición):
+	# ocurrencia VENDIDA sin alcance ejecutable → «Entregar — <item>», SIN crear Scope Items. El output (subject,
+	# padre, 0 h, idempotencia) es idéntico al previo. Idempotente por (project, source_quotation_item_row, is_group=0).
+	for act in operative_occurrences(quotation):
+		source_row = act["source_row"]
+		parent = _item_parent_task(source_row, act["item_code"])
 		if frappe.db.get_value(
 			"Task",
-			{"project": project.name, "source_quotation_item_row": src["source_row"], "is_group": 0},
+			{"project": project.name, "source_quotation_item_row": source_row, "is_group": 0},
 			"name",
 		):
 			counters["tasks_skipped"] += 1
 			continue
-		item_name, _q, _u = _origin_display(frappe._dict(src))
 		# La Task operativa hereda SOLO la fecha de inicio = ancla del Project (`expected_start_date`), para
 		# que entre al cronograma con un punto de partida; NO se le asigna fin (el PMO lo define al planear).
 		# Idempotente: el guard de arriba evita re-crearla, así que nunca sobrescribe una fecha ya puesta.
 		op_task = frappe.get_doc(
 			{
 				"doctype": "Task",
-				"subject": _("Entregar") + f" — {item_name or src['item_code']}",
+				"subject": act["subject"],
 				"project": project.name,
 				"parent_task": parent,
 				"is_group": 0,
-				"expected_time": 0,
+				"expected_time": act["hours"],
 				"exp_start_date": project.get("expected_start_date") or None,
 				"status": "Open",
 				"source_quotation": quotation.name,
-				"source_quotation_item_row": src["source_row"],
+				"source_quotation_item_row": source_row,
 			}
 		)
 		op_task.insert(ignore_permissions=True)
@@ -519,8 +656,8 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 
 		_assign_task_to_user(
 			op_task.name,
-			_operative_assignee_for_item(src.get("item_code"), quotation.company),
-			context=f"operativa item={src.get('item_code')}",
+			_operative_assignee_for_item(act["item_code"], quotation.company),
+			context=f"operativa item={act['item_code']}",
 		)
 
 	# ── 2º paso idempotente: dependencias nativas (Task.depends_on / Task Depends On) ──

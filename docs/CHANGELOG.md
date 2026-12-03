@@ -2,6 +2,187 @@
 
 ## [No liberado]
 
+### Changed — Plazo contractual como decisión comercial; se elimina el Custom Field `proposal_contract_term_override`
+
+El plazo contractual (`proposal_contract_term_months`, Int preexistente) pasa a tratarse como **decisión
+comercial**, no como consecuencia matemática de los compromisos de línea. Se **retira** el Custom Field
+`proposal_contract_term_override` (Quotation):
+
+- Se **siembra** como **valor inicial** una sola vez (al crear y si está vacío), **después** de materializar
+  las condiciones: = **máximo compromiso** por línea, o el **default de Company** si no hay compromisos
+  (`_seed_contract_term`, reemplaza a `_detect_term_override` + `_default_contract_term` + `_compute_contract_term`).
+- La preventa lo **modifica libremente**; un guardado posterior **nunca** lo sobrescribe.
+- Si un compromiso de línea **supera** el plazo contractual → **aviso NO bloqueante**
+  (`contract_term_below_commitment`) en la evaluación económica; **no** se auto-ajusta ni se bloquea la
+  formalización. El motor factura el compromiso completo (horizonte = max(term, max_commitment, …)).
+- Versionado: el plazo se hereda como valor (`no_copy=0`); no se re-siembra ni recalcula → preservado.
+  Formalización: congelado por docstatus. Integridad de cálculos intacta.
+
+Sin migración de datos (el valor del plazo se conserva; el flag retirado queda huérfano inerte en dev,
+nunca estuvo en producción). Reduce la superficie de Custom Fields nativos. Pruebas:
+`test_term_manual_not_overwritten`, `test_term_below_commitment_warns_not_blocks`. Suite 885 OK.
+
+### Removed — Custom Field `proposal_distribute_over_term` a nivel **Item**
+
+Se retira el Custom Field `proposal_distribute_over_term` de **Item** (nativo): la distribución a nivel Item
+no era necesaria y no tenía uso real. La distribución se configura ahora por **Proposal Economic Behavior
+Rule** / **Proposal Settings** (DocTypes propios, que ya la soportan) o como **excepción por renglón** en
+`Quotation Item`. `_resolve_economic` deja de leer el campo del Item (su rama devuelve `distribute=False`;
+la resolución por regla/Settings y la excepción por línea se conservan). **Se mantiene** el Custom Field de
+`Quotation Item` (snapshot por renglón: congelamiento, versionado y excepción). Sin migración de datos
+(0 Items lo usaban). Reduce la superficie de Custom Fields nativos. Required Items y demás atributos
+económicos de Item **sin cambios**.
+
+### Changed — Consolidación del estado económico por renglón en un único Custom Field
+
+Los dos Custom Fields de `Quotation Item` `proposal_economic_source` (Select) y `proposal_economic_override`
+(Check) se **sustituyen por uno solo**, `proposal_economic_state` (Select: `derived` / `inherited` /
+`exception`), bajo la nueva política global de Custom Fields (autorización previa expresa). Motivos: reducir
+la superficie de Custom Fields sobre DocTypes nativos (2 → 1) y simplificar el modelo, conservando el
+comportamiento funcional:
+
+- **derived**: condiciones resueltas automáticamente (Item → regla Company → default Company). Se elimina
+  la **trazabilidad de origen fino** (item/regla/default) por no tener función operativa.
+- **inherited**: condiciones heredadas por versionado — la materialización **no las re-deriva** (preserva lo
+  negociado aunque cambien Item/reglas/default).
+- **exception**: excepción comercial capturada en Borrador — **no se re-deriva** (se respeta la edición
+  manual). El único indicador que se conserva en la Rentabilidad es el **badge de excepción** (operativo).
+
+La resolución automática (`_resolve_economic`), la detección de excepción manual, la limpieza al sustituir
+el Item, el plazo contractual y la herencia por versionado se preservan íntegros. Los **Required Items**
+(`Proposal Required Item`, DocType **propio**) **no** se consolidan: conservan `economic_source` +
+`economic_override`. Documentos históricos (estado vacío) se tratan como no-excepción y no se re-derivan si
+están formalizados. Pruebas: edición de fila heredada, excepción manual, swap de Item, herencia por versión,
+genérico multi-tipo. Suite completa 884 OK.
+
+**Sustitución de los campos anteriores:** `proposal_economic_source` y `proposal_economic_override` dejan de
+usarse y se retiran del fixture/allowlist; en sites existentes quedan como Custom Fields **huérfanos inertes**
+(ninguna lógica los lee). Su eliminación de la BD y la migración de datos históricos (`source`/`override` →
+`state`) es un **patch idempotente**, **responsabilidad del desarrollador** y **no destructivo-automático**
+(requiere autorización explícita); no se ejecuta como parte de este cambio.
+
+### Added — El esfuerzo de las tareas operativas entra en la evaluación económica (ADR-0027)
+
+Toda actividad ejecutable que Proposals determina generar en el Project ahora tiene su **contraparte en la
+Rentabilidad Estimada**, de forma **genérica** (licencias, hardware, consultoría, bolsas de horas, servicios
+recurrentes y propuestas mixtas), **sin** condiciones por producto, fabricante o Item Group.
+
+- La lógica que decide las **actividades operativas** (ocurrencia de Item **vendido sin alcance ejecutable** →
+  una «Entregar — <item>», ADR-0025) se **extrajo** a una función pura de solo lectura
+  `operative_occurrences(quotation)` (`utils/project.py`), **consumida por igual** por el materializador de
+  Project (crea la Task, **mismo output**) y por la evaluación económica (`_scope_effort` añade la fila de
+  esfuerzo). **Una sola definición**, sin mecanismo paralelo.
+- Las operativas aparecen en el listado de **Mano de obra** con **horas y costo 0** (`rate_source="operativa"`
+  = 0 legítimo, no DESCONOCIDO → el QC `effort_without_rate` no las marca). Como son 0 h / 0 costo, **no**
+  alteran TCV, costo de labor, calendario ni la reconciliación (cambio de **visibilidad**).
+- **Sin doble conteo:** una ocurrencia con alcance ejecutable no genera operativa; las Task contenedoras
+  (`is_group=1`) siguen sin esfuerzo.
+- Fuera de alcance (posterior): parametrizar horas/perfil de la operativa y su congelamiento (snapshot).
+
+Sin nuevos Scope Items, Items, DocTypes, campos personalizados ni configuraciones. Pruebas de regresión
+multi-tipo y de paridad generación↔evaluación en `tests/test_economic_calendar.py`. Suite 883 OK.
+
+### Added — Overhaul del ciclo económico NCE: condiciones por Company, periodicidad y compromiso por línea
+
+Rediseño del modelo de condiciones económicas de la propuesta (ADR-0018 ampliado):
+
+- Las condiciones de cada línea (**comportamiento** one_time/recurring/infrastructure, **periodicidad**,
+  **conteo**, **compromiso**) se resuelven por **precedencia**: atributos del **Item** → **regla por Company**
+  (Item/Item Group, `Proposal Economic Behavior Rule`) → **default de la Company** (`Proposal Settings`).
+  **Sin `one_time` implícito**: una línea sin resolución queda sin comportamiento y el gate de formalización
+  la bloquea.
+- Se **materializan por línea** en Borrador (congelables por docstatus) y se **heredan** en el versionado
+  (sin re-derivar).
+- **Plazo contractual** del documento como valor inicial derivado de los compromisos (tratado como decisión
+  comercial; ver entrada de plazo contractual).
+- **Distribución** de un importe `one_time` total a lo largo del plazo (bolsas/consultoría), con **TCV intacto**
+  (proyección de rentabilidad, no calendario de facturación).
+- **Validación de coherencia** económica por línea antes de formalizar.
+- Configuración por Company en `Proposal Settings` (defaults) + reglas por Item/Item Group.
+
+(Base del ciclo económico sobre el que se apoyan las correcciones de Rentabilidad, el QC y la integración
+del esfuerzo operativo. Commit `c4ad0a9`. Los Custom Fields nativos introducidos aquí fueron auditados
+después bajo la política global — ver nota de auditoría.)
+
+### Changed — Auditoría de Custom Fields nativos bajo la política global de autorización previa
+
+Revisión **campo por campo** de los Custom Fields sobre DocTypes **nativos** introducidos por esta iniciativa,
+bajo la política «CUSTOM FIELDS SOBRE DOCTYPES NATIVOS — AUTORIZACIÓN PREVIA OBLIGATORIA»
+(`frappe-infrastructure`). De **7 campos nuevos**:
+
+- **Conservados (4):** `proposal_economic_state` (Quotation Item), `proposal_distribute_over_term`
+  (Quotation Item), `proposal_data_section`, `proposal_data_col` (Quotation).
+- **Eliminados/consolidados (4):** `proposal_economic_source` + `proposal_economic_override` → consolidados
+  en `proposal_economic_state`; `proposal_contract_term_override` → eliminado (plazo = decisión comercial);
+  `proposal_distribute_over_term` de **Item** → eliminado (se resuelve por regla/Settings).
+
+**Reducción neta: −3 Custom Fields nativos.** Cada decisión fue autorizada expresamente por el usuario. Los
+campos retirados quedan como **huérfanos inertes** en sites de desarrollo (nunca estuvieron en producción);
+su limpieza en BD es una operación posterior con autorización, sin patch versionado.
+
+### Fixed — Rentabilidad Estimada: sensibilidad de duración y QC del esfuerzo
+
+Correcciones a la **Rentabilidad Estimada** y a la **sensibilidad de duración** (`economic_calendar.py`),
+sin bloques de workflow nuevos ni nuevos Scope Items/Items:
+
+- **Sensibilidad en moneda de la cotización.** Los importes de la sensibilidad de duración
+  (`get_duration_sensitivity`) se presentan en la **moneda de la cotización** con el mismo factor que el
+  resto del reporte (`present_in_quote_currency`: dividir por el tipo de cambio nativo). Antes se calculaban
+  y mostraban en moneda **base** aunque el documento estuviera en otra moneda (p. ej. USD), produciendo
+  cifras inconsistentes con el resto de la Rentabilidad. Porcentajes, horas, duraciones y conteos no se
+  convierten. Extraído a `_present_sensitivity_in_quote_currency` (helper con regresión directa).
+- **Compromiso comercial fijo vs. duración de ejecución.** La sensibilidad ahora **respeta el compromiso
+  contractual fijo de cada línea**: un recurrente con compromiso de N cargos conserva **sus N cargos y su
+  importe por periodo** en todos los escenarios (no se diluye a más cargos más baratos al extender la
+  ejecución, ni se infla al comprimirla). `_scenario_commitment` dejó de reescalar el compromiso por
+  `term/base_term`; solo varían con la duración de ejecución el **esfuerzo** (reescalado temporal, horas y
+  costo totales intactos) y las líneas distribuidas **sin** compromiso explícito (que siguen el horizonte
+  del proyecto). TCV, ingreso total, NRC, CAPEX, costo externo total, horas totales y costo de labor quedan
+  **invariantes** cuando solo cambia la distribución temporal. Validado para licenciamiento (recurrente),
+  bolsas/consultoría (one_time distribuido) y modelos mixtos.
+- **QC informativo — esfuerzo sin tarifa.** Nueva advertencia **no bloqueante** `effort_without_rate`:
+  actividades con **horas estimadas pero sin perfil/tarifa determinada** (`rate_source == "sin_datos"`),
+  distinguiendo el costo **DESCONOCIDO** de un **0 legítimo** (perfil con tarifa 0). Las actividades siguen
+  apareciendo en el listado de Mano de obra; la advertencia explica por qué su costo es 0.
+- **Print Format (`Rentabilidad Estimada`).** Encabezado corregido: la tabla de **costos** contratados por
+  periodo deja de rotularse «Ingreso contratado total» y pasa a «Costo contratado total». La tabla de
+  **Mano de obra** repite su encabezado al paginar (`thead` como grupo de encabezado) y evita el corte de
+  filas a media altura.
+
+Cobertura nueva en `tests/test_economic_calendar.py`: `test_sens_fixed_commitment_not_rescaled`,
+`test_sens_amounts_in_quote_currency`, `test_sens_quote_currency_noop_when_base`,
+`test_effort_without_rate_warning`. Suite completa 879 OK.
+
+### Changed — Costo externo respeta la lista de compra predeterminada del Item (por Company)
+
+`resolve_external_cost` ahora honra `Item Default.default_price_list` (por Company) **con prioridad** sobre
+el default global de `Buying Settings`, de forma **genérica** (sin conocimiento de Microsoft). Si el Item
+tiene una lista de compra predeterminada válida pero **sin precio aplicable/vigente** en ella, **no** se
+cae a otra lista: se marca irresoluble (`ambiguo_price_list`) y el gate de snapshot **bloquea** la
+formalización (bloqueo por costo faltante). Si el Item **no** tiene lista predeterminada aplicable, se
+conserva la resolución previa (global → única → ambigüedad). Se respeta Company, moneda, UOM y vigencia; el
+costo legítimo de valor **cero** sigue siendo válido. Efecto: los productos cuyo adaptador (p. ej. el
+sincronizador de catálogo de `acti_customs`) fija `default_price_list` al crearlos resuelven su costo desde
+esa lista **por diseño**, sin correcciones manuales ni borrado de Item Prices. Pruebas de regresión en
+`tests/test_item_cost_default_pl.py` (prioridad del default; sin default; lista predeterminada sin precio
+vigente/vencido → bloqueo; costo $0 válido; multi-Company).
+
+### Changed — Renombre de etiqueta: «Grupo de propuesta» → «Folio de control CRM»
+
+Solo cambia el **texto visible** del campo `proposal_group` (label) y los mensajes/documentación
+asociados. El `fieldname` `proposal_group`, el modelo de datos, las relaciones y la lógica de versionado
+**no cambian**. El campo sigue autocompletándose desde Frappe CRM (`crm_deal`).
+
+### Added — Asistencia de captura en la pestaña Propuesta
+
+Los tres campos obligatorios (`proposal_template`, **Folio de control CRM** `proposal_group`,
+`proposal_cost_center`) se reagrupan al inicio de la pestaña **Propuesta**, en una sección **«Datos de la
+propuesta»**. Un **aviso no bloqueante** (solo en Borrador) lista los obligatorios que faltan y ofrece un
+botón para saltar a ellos; se actualiza al completarlos y desaparece cuando están todos. Las cotizaciones
+creadas desde el CRM con los campos ya poblados **no** muestran aviso ni pasos adicionales. Sin ventanas
+emergentes, sin pasos obligatorios nuevos y sin cambios de workflow; los campos permanecen en la pestaña
+Propuesta.
+
 ### Fixed — Propagación de fechas a la Task padre-Item en el handoff (v0.36.2)
 
 La Task padre (`is_group=1`) de un Item vendido **sin Scope Items** quedaba **sin fecha de inicio** aunque

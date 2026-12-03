@@ -7,6 +7,8 @@
 fuente única de magnitudes; extiende el contrato de addendas ([ADR-0019](0019-aplicar-addendum-a-project-existente.md)).
 Todo el bloque pertenece a `erpnext_proposals`; **`pmo` es consumidor posterior, nunca dependencia**.
 
+> **⚠️ Enmienda 2026-12-02 (marco NCE/SaaS):** el contrato de magnitudes no cambia; cambia la **base** del motor que lo alimenta — de **proyección** (periodo × plazo) a **distribución** del valor contractual (ver [ADR-0028](0028-valor-contractual-completo-quotation-sales-order.md)). `Project.estimated_costing` sigue siendo espejo de `totals.total_cost`.
+
 ## 1. Contexto
 
 Una propuesta Ganada genera un Project; después pueden aplicarse addendas Ganadas al mismo Project.

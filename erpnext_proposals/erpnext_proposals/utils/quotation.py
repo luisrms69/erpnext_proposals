@@ -81,9 +81,9 @@ def on_quotation_validate(doc, method=None):
 	# TODO guardado en Borrador (antes de los early-return), para capturar reordenes aunque no se regenere
 	# el alcance.
 	_sync_proposal_section_sequence(doc)
-	# Fase 2A: precargar el plazo contractual desde el default de la Company SOLO en la creación y si está
-	# vacío. Nunca se reescribe después: si la preventa lo cambia (o lo deja vacío), se respeta.
-	_default_contract_term(doc)
+	# Plazo contractual = DECISIÓN COMERCIAL (Alt 4): se SIEMBRA como valor inicial una sola vez (al crear,
+	# si está vacío) DESPUÉS de materializar las condiciones — ver `_seed_contract_term` más abajo. Un
+	# guardado posterior NUNCA lo sobrescribe; el usuario lo modifica libremente. No hay flag de override.
 	# Fase 2B: precargar plazo/tasa de financiamiento al ACTIVAR el financiamiento (transición 0→1).
 	_default_financing(doc)
 	# Banderas de alcance: una fila no puede ser vendible E interna a la vez.
@@ -149,6 +149,9 @@ def on_quotation_validate(doc, method=None):
 	# económico se resuelven y persisten en las filas AÚN NO materializadas. Un guardado normal no recalcula
 	# ni consulta masters; cambios posteriores NO se propagan (reaplicar es explícito vía resync).
 	_materialize_economics(doc)
+	# Alt 4: SEMBRAR el plazo contractual como VALOR INICIAL (solo al crear y si está vacío), ya con los
+	# compromisos materializados. Nunca sobrescribe un plazo existente ni uno provisto por la preventa.
+	_seed_contract_term(doc)
 
 
 def _validate_internal_cost_flags(doc) -> None:
@@ -300,25 +303,34 @@ ONE_TIME = "one_time"
 _ECONOMIC_BEHAVIORS = ("one_time", "recurring", "infrastructure")
 
 
-def _default_contract_term(doc) -> None:
-	"""Precarga `proposal_contract_term_months` desde el default de la Company (ADR-0018), solo al crear y si
-	está vacío. No reescribe un valor ya presente ni un cambio posterior de la preventa. Company sin default
-	(0/None) → se deja vacío (comportamiento seguro: sin proyección recurrente por defecto)."""
+def _seed_contract_term(doc) -> None:
+	"""Siembra `proposal_contract_term_months` como VALOR INICIAL (Alt 4: el plazo es una DECISIÓN COMERCIAL,
+	no una consecuencia matemática de los compromisos). Solo **al crear** y si está **vacío**; corre DESPUÉS
+	de materializar las condiciones para ver los compromisos frescos. Valor inicial = **máximo compromiso**
+	por línea (items + required_items); si no hay compromisos, el **default de la Company**. Un guardado
+	posterior NUNCA lo sobrescribe, y un plazo provisto explícitamente por la preventa al crear se respeta
+	(no está vacío → no se siembra). El motor usa horizonte = max(term, max_commitment, ...), de modo que un
+	plazo menor que un compromiso NUNCA trunca el cálculo; la incoherencia se informa con un aviso no
+	bloqueante en la evaluación económica (no se modifica el plazo automáticamente)."""
 	if not doc.is_new() or doc.get("proposal_contract_term_months"):
 		return
-	settings = _proposal_settings(doc.get("company"))
-	if not settings:
-		return
-	default_term = settings.get("default_contract_term_months")
-	if default_term:
-		doc.proposal_contract_term_months = int(default_term)
+	term = 0
+	for row in doc.get("items") or []:
+		term = max(term, cint(row.get("proposal_commitment_months")))
+	for row in doc.get("required_items") or []:
+		term = max(term, cint(row.get("commitment_months")))
+	if not term:
+		settings = _proposal_settings(doc.get("company"))
+		term = cint(settings.get("default_contract_term_months")) if settings else 0
+	if term:
+		doc.proposal_contract_term_months = term
 
 
 def _default_financing(doc) -> None:
 	"""Precarga la **tasa** de financiamiento desde la Company **al ACTIVAR** el financiamiento (transición
 	0→1), no en cada guardado (ADR-0018 Fase 2B). Después el usuario controla el valor; no se reescribe.
 	El **plazo** NO se precarga aquí: el financiamiento usa el plazo contractual único de la propuesta
-	(`proposal_contract_term_months`, precargado por `_default_contract_term`), sin plazo financiero propio.
+	(`proposal_contract_term_months`, sembrado por `_seed_contract_term`), sin plazo financiero propio.
 	El `financed_amount` lo precarga el cliente (= costo de adquisición CAPEX) y el motor aplica ese default
 	si queda vacío. Nunca infiere tasa en silencio durante el cálculo."""
 	if not doc.get("proposal_financing_enabled"):
@@ -333,53 +345,111 @@ def _default_financing(doc) -> None:
 		doc.proposal_financing_annual_cost_rate = flt(settings.get("default_financing_cost_rate"))
 
 
-def _economic_behavior_for_item(item_code: str, company: str | None) -> tuple:
-	"""Comportamiento económico efectivo de un Item, por el Proposal Settings de la Company (ADR-0018).
+# Códigos de origen de las condiciones económicas de una línea (trazabilidad / UX de Vista previa).
+SRC_ITEM = "item"
+SRC_RULE = "company_rule"
+SRC_DEFAULT = "company_default"
+SRC_INHERITED = "inherited"
 
-	Devuelve ``(behavior, interval, interval_count)``. Precedencia idéntica a las demás reglas: regla
-	específica de **Item**; si no hay, regla de su **Item Group**; si ninguna, ``one_time`` (default
-	implícito). Resolución **estricta por Company**, sin fallback global. Solo clasifica: el importe siempre
-	sale de la propuesta (precio de la línea / costo externo), aquí NO hay precio."""
-	default = (ONE_TIME, None, None)
-	# Precedencia (producto-nativo primero): 1) atributos genéricos del propio Item (el adaptador de
-	# cualquier proveedor —p. ej. Microsoft— los puebla; NO son campos exclusivos de un proveedor);
-	# 2) regla por Company (Item → Item Group); 3) default one_time.
+# Estado económico consolidado del renglón (Quotation Item, campo `proposal_economic_state`): derivado
+# automáticamente / heredado por versionado / excepción comercial manual. Sustituye a los antiguos
+# proposal_economic_source + proposal_economic_override. Los Required Items (DocType propio) NO se
+# consolidan: conservan economic_source + economic_override.
+STATE_DERIVED = "derived"
+STATE_INHERITED = "inherited"
+STATE_EXCEPTION = "exception"
+
+
+def _resolve_economic(item_code: str, company: str | None) -> tuple:
+	"""Resuelve condiciones económicas de un Item y su ORIGEN. Fuente única de la precedencia (ADR-0018).
+
+	Devuelve ``(behavior, interval, interval_count, source, distribute)``. Precedencia **sin one_time
+	implícito**: 1) atributos del propio **Item** -> ``item``; 2) **regla por Company** (Item -> Item Group)
+	-> ``company_rule``; 3) **default de la Company** -> ``company_default``. ``distribute`` (bool) viaja con
+	la MISMA fuente que resolvió el comportamiento (no es una precedencia aparte): un False en la fuente es
+	'distribución desactivada explícitamente', no ausencia. El **nivel Item ya no aporta** ``distribute`` (se
+	retiró el Custom Field de Item): se configura por **regla / Settings**, o como **excepción por renglón**
+	en la línea (Quotation Item). Si nada resuelve -> ``(None, None, None, None,
+	False)`` (NO one_time): la línea queda sin comportamiento y el gate de formalización la bloquea.
+	Solo aplica a one_time en el motor; para recurring/infrastructure se ignora."""
 	itf = (
 		frappe.db.get_value(
 			"Item",
 			item_code,
-			["proposal_economic_behavior", "proposal_billing_interval", "proposal_billing_interval_count"],
+			[
+				"proposal_economic_behavior",
+				"proposal_billing_interval",
+				"proposal_billing_interval_count",
+			],
 			as_dict=True,
 		)
 		or {}
 	)
 	if itf.get("proposal_economic_behavior"):
+		# El Item YA NO define `distribute` (se retiró el Custom Field de Item): la distribución se configura
+		# por Proposal Economic Behavior Rule / Proposal Settings, o como excepción por renglón en la línea.
 		return (
 			itf["proposal_economic_behavior"],
 			itf.get("proposal_billing_interval") or None,
 			itf.get("proposal_billing_interval_count") or None,
+			SRC_ITEM,
+			False,
 		)
 	settings = _proposal_settings(company)
 	if not settings:
-		return default
+		return (None, None, None, None, False)
 	rules = settings.get("economic_behavior_rules") or []
 	for r in rules:
 		if r.source_type == "Item" and r.source == item_code:
-			return (r.economic_behavior or ONE_TIME, r.interval, r.interval_count)
+			return (
+				r.economic_behavior,
+				r.interval,
+				r.interval_count,
+				SRC_RULE,
+				bool(r.get("distribute_over_term")),
+			)
 	group = frappe.db.get_value("Item", item_code, "item_group")
 	if group:
 		for r in rules:
 			if r.source_type == "Item Group" and r.source == group:
-				return (r.economic_behavior or ONE_TIME, r.interval, r.interval_count)
-	return default
+				return (
+					r.economic_behavior,
+					r.interval,
+					r.interval_count,
+					SRC_RULE,
+					bool(r.get("distribute_over_term")),
+				)
+	if settings.get("default_economic_behavior"):
+		return (
+			settings.get("default_economic_behavior"),
+			settings.get("default_billing_interval") or None,
+			settings.get("default_billing_interval_count") or None,
+			SRC_DEFAULT,
+			bool(settings.get("default_distribute_over_term")),
+		)
+	return (None, None, None, None, False)
+
+
+def _economic_behavior_for_item(item_code: str, company: str | None) -> tuple:
+	"""Compat: ``(behavior, interval, interval_count)`` (sin origen/distribute); delegado a
+	``_resolve_economic``. Lo consume el motor económico para la evaluación en vivo (Draft)."""
+	behavior, interval, count, _src, _dist = _resolve_economic(item_code, company)
+	return (behavior, interval, count)
+
+
+def _distribute_for_item(item_code: str, company: str | None) -> bool:
+	"""Indicador de distribución efectivo (bool) resuelto por la misma precedencia. Usado por el motor en
+	la evaluación en vivo (Draft) cuando la línea aún no está materializada."""
+	return _resolve_economic(item_code, company)[4]
 
 
 def _commitment_for_item(item_code: str, company: str | None) -> int | None:
 	"""Compromiso contractual (meses) POR DEFECTO de un Item (duración del compromiso de la línea; NO el
 	plazo por-documento ni renovaciones). Precedencia paralela a ``_economic_behavior_for_item``:
 	1) ``Item.proposal_commitment_months`` (producto-nativo; adaptadores lo pueblan); 2) regla por Company
-	(Item → Item Group, campo ``commitment_months``); 3) ``None`` (no resoluble). Genérico, sin lógica de
-	proveedor. Devuelve meses > 0 o ``None``."""
+	(Item → Item Group, campo ``commitment_months``); 3) **default de la Company**
+	(``default_commitment_months``); 4) ``None`` (no resoluble). Genérico, sin lógica de proveedor.
+	Devuelve meses > 0 o ``None``."""
 	v = frappe.db.get_value("Item", item_code, "proposal_commitment_months")
 	if v and cint(v) > 0:
 		return cint(v)
@@ -393,6 +463,8 @@ def _commitment_for_item(item_code: str, company: str | None) -> int | None:
 		for r in rules:
 			if r.source_type == "Item Group" and r.source == group and cint(r.get("commitment_months")) > 0:
 				return cint(r.commitment_months)
+		if cint(settings.get("default_commitment_months")) > 0:
+			return cint(settings.get("default_commitment_months"))
 	return None
 
 
@@ -1126,30 +1198,122 @@ def _apply_external_cost(row, ec, prefix: str) -> None:
 	row.set(f"{prefix}_exchange_rate", flt(ec.exchange_rate or 0))
 
 
-def _materialize_economic_behavior(doc, force: bool = False) -> None:
-	"""Comportamiento económico efectivo por línea (ADR-0018), persistido en la fila.
+def _materialize_row_economic(
+	row, company, before_row, force, *, item_field, b, i, c, m, dist, state=None, src=None, ovr=None
+) -> None:
+	"""Materializa (o preserva) la economía de UNA fila. Reglas del overhaul NCE:
 
-	Snapshot mínimo (behavior/interval/interval_count) resuelto desde el Proposal Settings de la Company.
-	Idempotente por presencia de ``*economic_behavior`` (marcador; siempre no vacío tras materializar). El
-	plazo efectivo es ``proposal_contract_term_months``, que ya vive en la Quotation e inmutable por
-	docstatus."""
+	- **Item swap** (``item_field`` cambió vs el guardado previo): limpia condiciones + estado y re-deriva
+	  desde cero (precisión A: una excepción del producto anterior NUNCA se traslada).
+	- **Edición manual en Borrador** (la preventa cambió un campo económico y la fila no es excepción ni
+	  heredada): marca la fila como **excepción** para preservarla (no se vuelve a re-derivar).
+	- **Excepción o heredado por versionado**: no se re-deriva (``force`` refresca solo lo heredado, nunca
+	  una excepción manual).
+	- En cualquier otro caso (auto): **re-deriva en cada guardado** -> corrige el staleness al cambiar el
+	  Item/reglas/default. Sin resolución -> deja vacío (el gate de formalización bloquea; sin one_time).
+
+	**Representación del estado:** Quotation Item usa un único ``state`` (``proposal_economic_state`` ∈
+	derived/inherited/exception); los Required Items (DocType PROPIO, fuera de la consolidación) conservan
+	``src`` (``economic_source``) + ``ovr`` (``economic_override``). Pasar exactamente uno de los dos modos."""
+	item_code = row.get(item_field)
+	if not item_code:
+		return
+
+	def _is_inherited():
+		return row.get(state) == STATE_INHERITED if state else row.get(src) == SRC_INHERITED
+
+	def _is_exception():
+		return row.get(state) == STATE_EXCEPTION if state else bool(row.get(ovr))
+
+	def _set_exception():
+		row.set(state, STATE_EXCEPTION) if state else row.set(ovr, 1)
+
+	def _clear_state():
+		if state:
+			row.set(state, "")
+		else:
+			row.set(src, "")
+			row.set(ovr, 0)
+
+	def _set_derived(resolved_source):
+		if state:
+			row.set(state, STATE_DERIVED)
+		else:
+			row.set(src, resolved_source)
+			row.set(ovr, 0)
+
+	if before_row is not None and before_row.get(item_field) != item_code:
+		# Item sustituido: borrar toda condición previa y su estado (no arrastrar excepción obsoleta).
+		for f in (b, i, m):
+			row.set(f, "")
+		row.set(c, 0)
+		row.set(dist, 0)
+		_clear_state()
+	elif before_row is not None and not _is_exception() and not _is_inherited():
+		if any(before_row.get(f) != row.get(f) for f in (b, i, c, m, dist)):
+			_set_exception()  # excepción comercial capturada por la preventa (incluye distribución)
+	if _is_exception() or (not force and _is_inherited()):
+		return
+	behavior, interval, count, source, distribute = _resolve_economic(item_code, company)
+	if behavior:
+		row.set(b, behavior)
+		row.set(i, interval or "")
+		row.set(c, int(count or 0))
+		row.set(m, cint(_commitment_for_item(item_code, company) or 0))
+		row.set(dist, int(bool(distribute)))
+		_set_derived(source)
+	else:
+		# No resoluble: sin one_time implícito. Vacío -> assert_economic_snapshot_complete bloquea.
+		for f in (b, i):
+			row.set(f, "")
+		row.set(c, 0)
+		row.set(m, 0)
+		row.set(dist, 0)
+		_clear_state()
+
+
+def _materialize_economic_behavior(doc, force: bool = False) -> None:
+	"""Comportamiento económico efectivo por línea (ADR-0018 + overhaul NCE), persistido en la fila.
+
+	Precedencia del valor (fuente ``_resolve_economic``): Item -> regla Company -> default Company; sin
+	resolución la línea queda sin comportamiento (NO one_time implícito). Las auto-líneas se **re-derivan en
+	cada guardado en Borrador** (corrige staleness); las excepciones manuales (``*_override``) y las
+	condiciones **heredadas por versionado** (``*_source == inherited``) se preservan. Estampa además el
+	ORIGEN (``*_source``) para la trazabilidad en «Vista previa rentabilidad». El plazo efectivo es
+	``proposal_contract_term_months`` (nivel documento)."""
 	company = doc.get("company")
+	before = doc.get_doc_before_save()
+	bmap = {r.name: r for r in (before.get("items") or [])} if before else {}
 	for row in doc.get("items") or []:
-		if not force and row.get("proposal_economic_behavior"):
-			continue
-		behavior, interval, count = _economic_behavior_for_item(row.item_code, company)
-		row.proposal_economic_behavior = behavior
-		row.proposal_billing_interval = interval or ""
-		row.proposal_billing_interval_count = int(count or 0)
-		row.proposal_commitment_months = cint(_commitment_for_item(row.item_code, company) or 0)
+		_materialize_row_economic(
+			row,
+			company,
+			bmap.get(row.name),
+			force,
+			item_field="item_code",
+			b="proposal_economic_behavior",
+			i="proposal_billing_interval",
+			c="proposal_billing_interval_count",
+			m="proposal_commitment_months",
+			dist="proposal_distribute_over_term",
+			state="proposal_economic_state",
+		)
+	rmap = {r.name: r for r in (before.get("required_items") or [])} if before else {}
 	for row in doc.get("required_items") or []:
-		if not force and row.get("economic_behavior"):
-			continue
-		behavior, interval, count = _economic_behavior_for_item(row.item, company)
-		row.economic_behavior = behavior
-		row.billing_interval = interval or ""
-		row.billing_interval_count = int(count or 0)
-		row.commitment_months = cint(_commitment_for_item(row.item, company) or 0)
+		_materialize_row_economic(
+			row,
+			company,
+			rmap.get(row.name),
+			force,
+			item_field="item",
+			b="economic_behavior",
+			i="billing_interval",
+			c="billing_interval_count",
+			m="commitment_months",
+			src="economic_source",
+			ovr="economic_override",
+			dist="distribute_over_term",
+		)
 
 
 def assert_economic_snapshot_complete(doc) -> None:
@@ -1205,6 +1369,87 @@ def assert_economic_snapshot_complete(doc) -> None:
 				"Snapshot económico incompleto en {0}: una propuesta formal no puede existir ni avanzar sin "
 				"congelamiento completo (fail-closed, sin datos vivos). Faltantes: {1}"
 			).format(doc.name, "; ".join(missing[:8]))
+		)
+	_assert_economic_coherence(doc)
+
+
+_VALID_BEHAVIORS = _ECONOMIC_BEHAVIORS
+_VALID_INTERVALS = ("Month", "Year", "Week", "Day")
+
+
+def _coherence_errors_for_line(label, behavior, interval, count, commitment, doc_term, distribute=False):
+	"""Devuelve la lista de incoherencias de UNA línea económica (precisión E). No decide importes: valida
+	la ESTRUCTURA (comportamiento/periodicidad/intervalos/compromiso/horizonte -> nº de pagos definible)."""
+	errs = []
+	if behavior not in _VALID_BEHAVIORS:
+		errs.append(f"{label}: comportamiento económico inválido ({behavior!r})")
+		return errs
+	if behavior == "recurring":
+		if interval not in _VALID_INTERVALS:
+			errs.append(f"{label}: recurrente sin periodicidad válida (Month/Year/Week/Day)")
+		if cint(count) <= 0:
+			errs.append(f"{label}: recurrente sin número de intervalos por periodo (> 0)")
+		if cint(commitment) <= 0 and cint(doc_term) <= 0:
+			errs.append(
+				f"{label}: recurrente sin horizonte (compromiso de línea ni plazo contractual) — el número de pagos queda indefinido"
+			)
+	elif behavior == ONE_TIME:
+		# Cargo único: no admite periodicidad de facturación (contradicción clara).
+		if interval or cint(count) > 0:
+			errs.append(
+				f"{label}: cargo único (one_time) no admite periodicidad/intervalos de facturación (configuración contradictoria)"
+			)
+		# Distribución sobre el plazo exige un horizonte válido (compromiso de línea o plazo del documento);
+		# sin él la distribución degeneraría a Mes 0 → se bloquea con mensaje claro (precisión §4).
+		if distribute and cint(commitment) <= 0 and cint(doc_term) <= 0:
+			errs.append(
+				f"{label}: distribución en el plazo activada pero sin horizonte (ni compromiso de línea ni plazo contractual) — no puede distribuirse"
+			)
+	# infrastructure (CAPEX): el motor lo proyecta con el plazo/financiamiento; puede llevar periodicidad de
+	# amortización -> sin restricción estructural adicional aquí.
+	return errs
+
+
+def _assert_economic_coherence(doc) -> None:
+	"""Valida la COHERENCIA del conjunto económico por línea antes de formalizar (precisión E del overhaul
+	NCE). Complementa a ``assert_economic_snapshot_complete`` (que exige presencia): aquí se exige que las
+	condiciones no sean contradictorias ni incompletas de forma que el nº de pagos / horizonte queden
+	indefinidos. Una incoherencia IMPIDE la formalización con un mensaje que identifica el renglón. No
+	introduce un estado «Pendiente» ni recupera el one_time implícito: la línea se corrige o no avanza."""
+	if not doc.get("proposal_template"):
+		return
+	doc_term = cint(doc.get("proposal_contract_term_months"))
+	errs = []
+	for row in doc.get("items") or []:
+		label = f"Item '{row.get('item_code')}'"
+		errs += _coherence_errors_for_line(
+			label,
+			row.get("proposal_economic_behavior"),
+			row.get("proposal_billing_interval"),
+			row.get("proposal_billing_interval_count"),
+			row.get("proposal_commitment_months"),
+			doc_term,
+			row.get("proposal_distribute_over_term"),
+		)
+	for row in doc.get("required_items") or []:
+		label = f"Required '{row.get('item')}'"
+		errs += _coherence_errors_for_line(
+			label,
+			row.get("economic_behavior"),
+			row.get("billing_interval"),
+			row.get("billing_interval_count"),
+			row.get("commitment_months"),
+			doc_term,
+			row.get("distribute_over_term"),
+		)
+	# Alt 4: el plazo contractual es una DECISIÓN COMERCIAL; que sea inferior a un compromiso de línea NO
+	# bloquea la formalización (el motor nunca trunca —horizonte = max(term, max_commitment…)—). La
+	# incoherencia se informa con un aviso NO bloqueante en la evaluación económica (ver economic_calendar).
+	if errs:
+		frappe.throw(
+			_(
+				"Condiciones económicas incoherentes en {0}: corrige los renglones antes de formalizar. {1}"
+			).format(doc.name, "; ".join(errs[:8]))
 		)
 
 

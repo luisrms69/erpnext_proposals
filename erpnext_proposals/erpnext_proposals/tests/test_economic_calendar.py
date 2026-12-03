@@ -22,6 +22,7 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_company,
 	get_test_cost_center,
 	get_test_item_group,
+	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -39,6 +40,7 @@ from erpnext_proposals.erpnext_proposals.utils.economic_calendar import (
 	_labor_by_month,
 	_occurrence_periods,
 	_parse_offset_days,
+	_present_sensitivity_in_quote_currency,
 	_round_days,
 	_scope_effort,
 	_sensitivity_percents,
@@ -310,8 +312,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
+		get_test_uom("Nos")  # garantiza la UOM HABILITADA (el site de CI/dev puede tenerla deshabilitada)
 		if not frappe.db.exists("Customer", "_EC Customer"):
 			frappe.get_doc(
 				{
@@ -415,6 +416,10 @@ class TestEconomicCalendar(unittest.TestCase):
 		_item(IT_CAPEX, 1, 1, group=GROUP_INFRA, buy_price=100000)
 		_item(IT_LAB, 1, 0)
 
+		# Overhaul NCE: baseline de resolución = DEFAULT one_time de la Company A (ya no hay one_time implícito
+		# en el código). Company B se deja SIN Proposal Settings a propósito (casos de "no resoluble").
+		cls._set_econ(cls.company_a)
+
 		if not frappe.db.exists("Proposal Template", TEMPLATE):
 			frappe.get_doc(
 				{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "Test"}
@@ -485,7 +490,15 @@ class TestEconomicCalendar(unittest.TestCase):
 				frappe.delete_doc("Proposal Settings", name, force=True, ignore_permissions=True)
 
 	@staticmethod
-	def _set_econ(company, rules=None, term=None):
+	def _set_econ(
+		company,
+		rules=None,
+		term=None,
+		default_behavior="one_time",
+		default_interval=None,
+		default_count=None,
+		default_commitment=None,
+	):
 		name = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
 		s = frappe.get_doc("Proposal Settings", name) if name else frappe.new_doc("Proposal Settings")
 		s.company = company
@@ -503,10 +516,19 @@ class TestEconomicCalendar(unittest.TestCase):
 			)
 		if term is not None:
 			s.default_contract_term_months = term
+		# Overhaul NCE: el one_time ya no es implícito en el código; se modela como DEFAULT de la Company.
+		# Baseline de pruebas = one_time (preserva la semántica previa "sin regla → one_time").
+		s.default_economic_behavior = default_behavior or ""
+		s.default_billing_interval = default_interval or ""
+		s.default_billing_interval_count = int(default_count or 0)
+		s.default_commitment_months = int(default_commitment or 0)
 		s.flags.ignore_permissions = True
 		s.save(ignore_permissions=True)
 
-	def _make_quotation(self, company, sold, term=None, scope_rows=None):
+	def _make_quotation(self, company, sold, term=None, scope_rows=None, rate=1000):
+		# `rate` es el VALOR CONTRACTUAL de cada línea (no el importe por periodo). Para lo recurrente, el
+		# motor DISTRIBUYE este importe en las ocurrencias de la cadencia (ADR-0028/0029); p. ej. una línea
+		# de 12000 recurrente mensual a 12 meses → 1000/periodo, total 12000.
 		cc = self.cc_a if company == self.company_a else self.cc_b
 		doc = frappe.get_doc(
 			{
@@ -521,7 +543,7 @@ class TestEconomicCalendar(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": cc,
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in sold
+					{"item_code": c, "item_name": c, "qty": 1, "rate": rate, "uom": "Nos"} for c in sold
 				],
 			}
 		)
@@ -530,7 +552,17 @@ class TestEconomicCalendar(unittest.TestCase):
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		if scope_rows:
 			doc = frappe.get_doc("Quotation", doc.name)
+			# Enlazar cada fila de scope a la OCURRENCIA de su item_code (como hace el guardado en producción:
+			# una fila de scope de un Item vendido/requerido lleva el `source_row` de esa ocurrencia). Sin esto,
+			# `operative_occurrences` no reconocería el alcance y generaría una operativa espuria.
+			src_by_item = {}
+			for it in doc.items:
+				src_by_item.setdefault(it.item_code, it.name)
+			for ri in doc.required_items:
+				src_by_item.setdefault(ri.item, ri.name)
 			for r in scope_rows:
+				r = dict(r)
+				r.setdefault("source_row", src_by_item.get(r.get("item_code")))
 				doc.append("quotation_scope_items", r)
 			doc.save(ignore_permissions=True)
 		self.__class__._quotations.append(doc.name)
@@ -563,7 +595,17 @@ class TestEconomicCalendar(unittest.TestCase):
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		if scope_rows:
 			doc = frappe.get_doc("Quotation", doc.name)
+			# Enlazar cada fila de scope a la OCURRENCIA de su item_code (como hace el guardado en producción:
+			# una fila de scope de un Item vendido/requerido lleva el `source_row` de esa ocurrencia). Sin esto,
+			# `operative_occurrences` no reconocería el alcance y generaría una operativa espuria.
+			src_by_item = {}
+			for it in doc.items:
+				src_by_item.setdefault(it.item_code, it.name)
+			for ri in doc.required_items:
+				src_by_item.setdefault(ri.item, ri.name)
 			for r in scope_rows:
+				r = dict(r)
+				r.setdefault("source_row", src_by_item.get(r.get("item_code")))
 				doc.append("quotation_scope_items", r)
 			doc.save(ignore_permissions=True)
 		self.__class__._quotations.append(doc.name)
@@ -582,8 +624,12 @@ class TestEconomicCalendar(unittest.TestCase):
 		return get_economic_calendar(name)
 
 	# ── resolver ─────────────────────────────────────────────────────────
-	def test_01_no_rule_is_one_time(self):
+	def test_01_no_rule_uses_company_default(self):
+		# Sin regla específica → resuelve por el DEFAULT one_time de la Company (ya NO por one_time implícito).
+		self._set_econ(self.company_a)  # default one_time, sin reglas (hermético)
 		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_a), ("one_time", None, None))
+		# Company sin Proposal Settings ni default → NO resuelto (sin one_time implícito).
+		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), (None, None, None))
 
 	def test_02_item_rule_applies(self):
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
@@ -606,11 +652,11 @@ class TestEconomicCalendar(unittest.TestCase):
 	def test_05_company_separation(self):
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
 		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_a)[0], "recurring")
-		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), ("one_time", None, None))
+		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), (None, None, None))
 
-	def test_06_no_settings_does_not_fail(self):
-		# Company sin Proposal Settings → one_time, sin excepción.
-		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), ("one_time", None, None))
+	def test_06_no_settings_is_unresolved(self):
+		# Company sin Proposal Settings y sin default → NO resuelto (None), SIN one_time implícito.
+		self.assertEqual(_economic_behavior_for_item(IT_REC, self.company_b), (None, None, None))
 
 	# ── calendario ───────────────────────────────────────────────────────
 	def test_07_one_time_only_month_zero(self):
@@ -621,16 +667,19 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertEqual(cal["totals"]["revenue"], 1000.0)
 
 	def test_08_recurring_revenue_every_month(self):
+		# Línea contractual 12000 recurrente mensual a 12 meses → el motor DISTRIBUYE 1000/periodo.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=12000)
 		cal = self._cal(q.name)
 		self.assertEqual(cal["horizon"], 12)
 		self.assertTrue(all(p["revenue"] == 1000.0 for p in cal["periods"]))
 		self.assertEqual(cal["totals"]["revenue"], 12000.0)
 
 	def test_09_recurring_purchasable_revenue_and_external(self):
+		# Ingreso = valor contractual (12000) distribuido; el costo externo (compra 300/periodo) se
+		# replica por periodo → 3600, independiente del precio de venta.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC_BUY, "recurring", "Month", 1)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC_BUY], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC_BUY], term=12, rate=12000)
 		cal = self._cal(q.name)
 		self.assertEqual(cal["totals"]["revenue"], 12000.0)
 		self.assertEqual(cal["totals"]["external"], 3600.0)  # 300 x 12
@@ -654,8 +703,9 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertEqual(cal["totals"]["revenue"], 1000.0)  # tratado como one_time
 
 	def test_12_quarterly_cadence(self):
+		# Cadencia trimestral a 12 meses → 4 ocurrencias [0,3,6,9]. Línea contractual 4000 → 1000 por cargo.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 3)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=4000)
 		cal = self._cal(q.name)
 		months_with_revenue = [p["period"] for p in cal["periods"] if p["revenue"]]
 		self.assertEqual(months_with_revenue, [0, 3, 6, 9])
@@ -702,29 +752,46 @@ class TestEconomicCalendar(unittest.TestCase):
 
 	# ── materialización en Draft (B7) ─────────────────────────────────────
 	def test_17_draft_materialized_ignores_later_settings_resync_refreshes(self):
+		# Modelo contractual (ADR-0028/0029): el TOTAL de ingreso es el valor contractual de la línea (12000),
+		# invariante a la cadencia; el comportamiento (recurring/one_time) solo cambia la DISTRIBUCIÓN. Por eso
+		# la materialización en Draft se observa en la distribución, no en el total.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
-		self.assertEqual(self._cal(q.name)["totals"]["revenue"], 12000.0)
-		# B7: cambiar Settings NO altera un Draft ya materializado (no auto-propagación).
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=12000)
+		cal = self._cal(q.name)
+		self.assertEqual(cal["totals"]["revenue"], 12000.0)
+		self.assertEqual(sum(1 for p in cal["periods"] if p["revenue"]), 12)  # recurrente: 12 periodos
+		self.assertAlmostEqual(cal["periods"][0]["revenue"], 1000.0)
+		# B7: cambiar Settings NO altera un Draft ya materializado (no auto-propagación): sigue recurrente,
+		# misma distribución en 12 periodos.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "one_time", None, None)])
 		self.assertEqual(
-			self._cal(q.name)["totals"]["revenue"],
-			12000.0,
+			sum(1 for p in self._cal(q.name)["periods"] if p["revenue"]),
+			12,
 			"El Draft materializado no refleja cambios posteriores en Proposal Settings",
 		)
-		# El resync explícito SÍ refresca la economía desde los masters vigentes.
+		# El resync explícito SÍ refresca la economía desde los masters vigentes: ahora one_time concentra
+		# todo el valor contractual en el Mes 0 (el total NO cambia; cambia la distribución).
 		from erpnext_proposals.erpnext_proposals.utils.quotation import resync_scope_from_catalog
 
 		resync_scope_from_catalog(q.name)
+		cal3 = self._cal(q.name)
 		self.assertEqual(
-			self._cal(q.name)["totals"]["revenue"],
-			1000.0,
-			"El resync explícito refresca la economía materializada",
+			cal3["totals"]["revenue"], 12000.0, "El valor contractual total es invariante a la cadencia"
+		)
+		self.assertEqual(
+			cal3["periods"][0]["revenue"],
+			12000.0,
+			"El resync explícito refresca a one_time: todo el ingreso en el Mes 0",
+		)
+		self.assertTrue(
+			all(p["revenue"] == 0.0 for p in cal3["periods"][1:]),
+			"one_time concentra el ingreso en el Mes 0",
 		)
 
 	def test_18_frozen_snapshot_ignores_later_settings(self):
+		# Línea contractual 12000 recurrente; el snapshot congela comportamiento y total (12000).
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)], term=12)
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=12000)
 		doc = self._transition(frappe.get_doc("Quotation", q.name))
 		self.assertEqual(doc.docstatus, 1)
 		frozen_total = self._cal(q.name)["totals"]["revenue"]
@@ -748,12 +815,14 @@ class TestEconomicCalendar(unittest.TestCase):
 		)
 
 	def _make_sensitivity_q(self, term=36, hours=1800, dur_days=1080, financing_rate=18.0):
-		"""Quotation base_D=36 con NRC 50k, MRC 1k/mes, CAPEX 400k (adquisición 100k) y labor de 1800h
-		distribuida uniformemente sobre el plazo (offset 0, duración 1080 días = 36 meses → 50 h/mes)."""
+		"""Quotation base_D=36 con NRC 50k, MRC contractual 36k (1000/mes x 36 que el motor DISTRIBUYE),
+		CAPEX 400k (adquisición 100k) y labor de 1800h distribuida uniformemente sobre el plazo
+		(offset 0, duración 1080 días = 36 meses → 50 h/mes). La línea recurrente lleva el VALOR
+		CONTRACTUAL completo (36000), no el importe por periodo (ADR-0028/0029)."""
 		self._sensitivity_rules()
 		q = self._make_q_custom(
 			self.company_a,
-			lines=[(IT_ONE, 1, 50000), (IT_REC, 1, 1000), (IT_CAPEX, 1, 400000)],
+			lines=[(IT_ONE, 1, 50000), (IT_REC, 1, 36000), (IT_CAPEX, 1, 400000)],
 			term=term,
 			scope_rows=[
 				{
@@ -1014,6 +1083,232 @@ class TestEconomicCalendar(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			get_duration_sensitivity(name, -1, 12)
 
+	def test_operative_occurrences_sold_without_scope_in_evaluation(self):
+		# Lógica compartida: un Item VENDIDO sin alcance ejecutable genera 1 actividad operativa «Entregar»,
+		# y la evaluación la INCLUYE con horas y costo 0 (rate_source "operativa" = 0 legítimo, no sin_datos).
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._sensitivity_rules()
+		q = self._make_q_custom(self.company_a, lines=[(IT_ONE, 1, 1000)], term=12)  # sin scope_rows
+		doc = frappe.get_doc("Quotation", q.name)
+		acts = operative_occurrences(doc)
+		self.assertEqual([a["item_code"] for a in acts], [IT_ONE])
+		self.assertEqual(acts[0]["hours"], 0.0)
+		self.assertTrue(acts[0]["subject"].startswith("Entregar"))
+		ev = get_economic_evaluation(q.name)
+		op = [e for e in ev["effort"] if e.get("rate_source") == "operativa"]
+		self.assertEqual(len(op), 1)
+		self.assertEqual(op[0]["item_code"], IT_ONE)
+		self.assertEqual(op[0]["hours"], 0.0)
+		self.assertEqual(op[0]["cost"], 0.0)
+		self.assertEqual(op[0]["subject"] if "subject" in op[0] else op[0]["activity"], acts[0]["subject"])
+		# Invariante: esfuerzo operativo 0 h / 0 costo NO altera el costo total de labor.
+		self.assertAlmostEqual(ev["totals"]["labor"], 0.0, places=2)
+		# §4.7 NO marca estas filas (0 h): effort_without_rate ausente por el esfuerzo operativo.
+		self.assertNotIn("effort_without_rate", {w["code"] for w in ev.get("warnings", [])})
+
+	def test_operative_not_duplicated_when_item_has_scope(self):
+		# Un Item vendido CON alcance ejecutable propio (su fila de scope ligada a la ocurrencia) NO genera
+		# actividad operativa (sin doble conteo). El enlace `source_row`↔ocurrencia lo hace el guardado en
+		# producción; aquí se liga en memoria para aislar la lógica de `operative_occurrences`.
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._sensitivity_rules()
+		q = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 1000)],
+			term=12,
+			scope_rows=[
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_ONE,
+					"estimated_hours": 5,
+					"designation": DESIG,
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		doc = frappe.get_doc("Quotation", q.name)
+		item_row = next(i for i in doc.items if i.item_code == IT_ONE)
+		doc.quotation_scope_items[
+			0
+		].source_row = item_row.name  # enlace ocurrencia↔alcance (como el guardado)
+		self.assertEqual([a for a in operative_occurrences(doc) if a["item_code"] == IT_ONE], [])
+
+	def test_operative_generic_across_product_and_service_types(self):
+		# GENÉRICO (no Microsoft, no Item Group, no fabricante): la operativa se determina SOLO por criterio
+		# estructural (ocurrencia VENDIDA sin alcance ejecutable). Se demuestra con tipos distintos en una
+		# propuesta MIXTA: one_time (consultoría/licencia), recurring (servicio/bolsa) e infrastructure
+		# (hardware/CAPEX). Cada vendido SIN alcance → 1 operativa; el que SÍ tiene alcance → 0; sin duplicados.
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._full_rules()
+		q = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 1000), (IT_REC, 1, 500), (IT_INFRA, 1, 3000), (IT_CAPEX, 1, 100000)],
+			term=12,
+			scope_rows=[  # SOLO IT_CAPEX tiene alcance ejecutable propio
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_CAPEX,
+					"estimated_hours": 4,
+					"designation": DESIG,
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		doc = frappe.get_doc("Quotation", q.name)
+		self.assertEqual({a["item_code"] for a in operative_occurrences(doc)}, {IT_ONE, IT_REC, IT_INFRA})
+		ev = get_economic_evaluation(q.name)
+		op_items = sorted(e["item_code"] for e in ev["effort"] if e.get("rate_source") == "operativa")
+		self.assertEqual(op_items, sorted([IT_ONE, IT_REC, IT_INFRA]))  # uno por vendido-sin-alcance
+		self.assertEqual(len(op_items), len(set(op_items)))  # sin duplicados
+		self.assertEqual(
+			[e for e in ev["effort"] if e.get("item_code") == IT_CAPEX and e["rate_source"] == "operativa"],
+			[],
+		)
+
+	def test_operative_parity_evaluation_matches_project_generation(self):
+		# Sin omisiones ni duplicidades: el conjunto de actividades operativas que la GENERACIÓN de Project usa
+		# (operative_occurrences, la MISMA función) coincide EXACTAMENTE con el que entra a la evaluación.
+		from erpnext_proposals.erpnext_proposals.utils.project import operative_occurrences
+
+		self._full_rules()
+		q = self._make_q_custom(
+			self.company_a, lines=[(IT_ONE, 1, 1000), (IT_REC, 1, 500), (IT_INFRA, 1, 3000)], term=12
+		)
+		doc = frappe.get_doc("Quotation", q.name)
+		gen_subjects = {a["subject"] for a in operative_occurrences(doc)}
+		ev = get_economic_evaluation(q.name)
+		eval_subjects = {e["activity"] for e in ev["effort"] if e.get("rate_source") == "operativa"}
+		self.assertEqual(gen_subjects, eval_subjects)  # generación ↔ evaluación: mismo conjunto
+		self.assertEqual(len(gen_subjects), 3)
+
+	def test_sens_fixed_commitment_not_rescaled(self):
+		# §4.3: el compromiso comercial recurrente es CONTRACTUAL y FIJO. base_D=36, MRC 1000/mes,
+		# compromiso 36. En un escenario de duración de EJECUCIÓN distinta (24 o 48), la línea recurrente
+		# conserva sus 36 cargos y su importe por periodo (1000) — NO se diluye a 24x1500 ni se infla a
+		# 48x750. Solo el esfuerzo se reescala en el tiempo (ver test de pico).
+		name = self._make_sensitivity_q(financing_rate=None)
+		for d in (24, 36, 48):
+			m = _evaluate_doc(frappe.get_doc("Quotation", name), term=d, scope_scale=d / 36, base_term=36)
+			mrc_lines = [ln for ln in m["groups"]["MRC"]["lines"] if ln["behavior"] == "recurring"]
+			self.assertEqual(len(mrc_lines), 1)
+			ln = mrc_lines[0]
+			self.assertEqual(ln["commitment"], 36)  # compromiso contractual intacto
+			self.assertEqual(ln["occurrences"], 36)  # mismos 36 cargos en todos los escenarios
+			self.assertAlmostEqual(ln["revenue_per_period"], 1000.0, places=2)  # importe por periodo FIJO
+			# El total contractual MRC es invariante (36 x 1000) sin importar la duración de ejecución.
+			self.assertAlmostEqual(m["groups"]["MRC"]["revenue"], 36000.0, places=2)
+
+	def test_sens_amounts_in_quote_currency(self):
+		# §4.2: los importes de la sensibilidad se presentan en la MONEDA DE LA COTIZACIÓN con el mismo factor
+		# que el resto del reporte (dividir por el tipo de cambio nativo). Horas/porcentajes/duraciones NO.
+		scenarios = [
+			{
+				"duration_months": 36,
+				"is_base": True,
+				"tcv": 486000.0,
+				"mrc_total": 36000.0,
+				"mrc_equiv_per_month": 1000.0,
+				"total_cost": 280000.0,
+				"financial_cost": 2000.0,
+				"margin_after_financing": 204000.0,
+				"margin_after_financing_pct": 42.0,
+				"peak_hours_per_month": 50.0,
+			}
+		]
+		constants = {
+			"hours_total": 1800.0,
+			"labor_total_cost": 180000.0,
+			"nrc_revenue": 50000.0,
+			"capex_revenue": 400000.0,
+			"capex_acquisition_cost": 100000.0,
+			"financed_amount": 100000.0,
+		}
+		base_model = {"base_currency": "MXN", "quote_currency": "USD", "rate_to_base": 2.0}
+		_present_sensitivity_in_quote_currency(scenarios, constants, base_model)
+		s = scenarios[0]
+		self.assertAlmostEqual(s["tcv"], 243000.0, places=2)  # 486000 / 2
+		self.assertAlmostEqual(s["mrc_total"], 18000.0, places=2)
+		self.assertAlmostEqual(s["mrc_equiv_per_month"], 500.0, places=2)
+		self.assertAlmostEqual(s["total_cost"], 140000.0, places=2)
+		self.assertAlmostEqual(s["financial_cost"], 1000.0, places=2)
+		self.assertAlmostEqual(s["margin_after_financing"], 102000.0, places=2)
+		# NO se convierten: porcentaje, horas pico, duración.
+		self.assertAlmostEqual(s["margin_after_financing_pct"], 42.0, places=2)
+		self.assertAlmostEqual(s["peak_hours_per_month"], 50.0, places=2)
+		self.assertEqual(s["duration_months"], 36)
+		# Constantes monetarias convertidas; horas no.
+		self.assertAlmostEqual(constants["labor_total_cost"], 90000.0, places=2)
+		self.assertAlmostEqual(constants["nrc_revenue"], 25000.0, places=2)
+		self.assertAlmostEqual(constants["financed_amount"], 50000.0, places=2)
+		self.assertEqual(constants["hours_total"], 1800.0)
+
+	def test_sens_quote_currency_noop_when_base(self):
+		# §4.2: sin moneda de cotización distinta a la base (o sin tipo de cambio) → no-op.
+		scenarios = [{"duration_months": 36, "tcv": 486000.0}]
+		constants = {"labor_total_cost": 180000.0}
+		_present_sensitivity_in_quote_currency(
+			scenarios, constants, {"base_currency": "MXN", "quote_currency": "MXN", "rate_to_base": 1.0}
+		)
+		self.assertEqual(scenarios[0]["tcv"], 486000.0)
+		self.assertEqual(constants["labor_total_cost"], 180000.0)
+		_present_sensitivity_in_quote_currency(scenarios, constants, None)  # sin modelo base → no-op
+		self.assertEqual(scenarios[0]["tcv"], 486000.0)
+
+	def test_effort_without_rate_warning(self):
+		# §4.7: actividad con horas estimadas pero SIN perfil/tarifa → advertencia informativa que distingue
+		# el costo DESCONOCIDO de un 0 legítimo. No bloquea.
+		self._sensitivity_rules()
+		q = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 50000)],
+			term=36,
+			scope_rows=[
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_ONE,
+					"estimated_hours": 8,
+					"designation": None,  # sin perfil → rate_source "sin_datos"
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		ev = get_economic_evaluation(q.name)
+		codes = {w["code"] for w in ev.get("warnings", [])}
+		self.assertIn("effort_without_rate", codes)
+		# Una actividad con perfil y tarifa NO dispara la advertencia.
+		q2 = self._make_q_custom(
+			self.company_a,
+			lines=[(IT_ONE, 1, 50000)],
+			term=36,
+			scope_rows=[
+				{
+					"scope_item": SC_MASTER,
+					"item_code": IT_ONE,
+					"estimated_hours": 8,
+					"designation": DESIG,  # perfil con tarifa 100
+					"phase": PHASE,
+					"include_in_proposal": 1,
+					"planned_start_offset_days": "0",
+					"planned_duration_days": 30,
+				}
+			],
+		)
+		ev2 = get_economic_evaluation(q2.name)
+		codes2 = {w["code"] for w in ev2.get("warnings", [])}
+		self.assertNotIn("effort_without_rate", codes2)
+
 	# ── modelo rico / presentación NRC-MRC-CAPEX ─────────────────────────
 	def _full_rules(self):
 		self._set_econ(
@@ -1218,10 +1513,13 @@ class TestEconomicCalendar(unittest.TestCase):
 				get_economic_evaluation(q.name)
 
 	def test_33b_valid_recurrence_ok(self):
-		for interval, cnt, expected in [("Month", 1, 12000.0), ("Month", 3, 4000.0), ("Year", 1, 1000.0)]:
+		# El total de ingreso recurrente es el VALOR CONTRACTUAL de la línea (el motor lo DISTRIBUYE en las
+		# ocurrencias de la cadencia, no lo multiplica). Cadencias válidas distintas evalúan sin error y el
+		# total reconcilia con el importe contractual sin importar el número de cargos.
+		for interval, cnt, contractual in [("Month", 1, 12000.0), ("Month", 3, 4000.0), ("Year", 1, 1000.0)]:
 			self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", interval, cnt)])
-			q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
-			self.assertEqual(get_economic_evaluation(q.name)["totals"]["revenue"], expected)
+			q = self._make_q_custom(self.company_a, lines=[(IT_REC, 1, contractual)], term=12)
+			self.assertEqual(get_economic_evaluation(q.name)["totals"]["revenue"], contractual)
 
 	# ── MRC requiere plazo; NRC/CAPEX no (A-H) ───────────────────────────
 	def test_37A_only_nrc_no_term_ok(self):
@@ -1251,8 +1549,9 @@ class TestEconomicCalendar(unittest.TestCase):
 			get_economic_evaluation(q.name)
 
 	def test_37F_mrc_valid_term_ok(self):
+		# MRC con plazo válido: línea contractual 12000 distribuida en 12 periodos → total 12000.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
-		q = self._make_q_custom(self.company_a, lines=[(IT_REC, 1, 1000)], term=12)
+		q = self._make_q_custom(self.company_a, lines=[(IT_REC, 1, 12000)], term=12)
 		self.assertEqual(get_economic_evaluation(q.name)["totals"]["revenue"], 12000.0)
 
 	def test_37G_required_mrc_no_term_errors(self):
@@ -1295,8 +1594,9 @@ class TestEconomicCalendar(unittest.TestCase):
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
 		q = self._make_quotation(
 			self.company_a,
-			sold=[IT_REC],  # MRC 1000/mes x 12 = 12000
+			sold=[IT_REC],  # MRC contractual 12000 (1000/mes x 12 distribuido)
 			term=12,
+			rate=12000,
 			scope_rows=[
 				{
 					"scope_item": SC_MASTER,
@@ -1491,7 +1791,7 @@ class TestEconomicCalendar(unittest.TestCase):
 				("Item", IT_REC, "recurring", "Month", 1),
 			],
 		)
-		q = self._make_q_custom(self.company_a, lines=[(IT_CAPEX, 1, 300000), (IT_REC, 1, 1000)], term=12)
+		q = self._make_q_custom(self.company_a, lines=[(IT_CAPEX, 1, 300000), (IT_REC, 1, 12000)], term=12)
 		d = frappe.get_doc("Quotation", q.name)
 		d.proposal_financing_enabled = 1
 		d.proposal_financed_amount = 100000

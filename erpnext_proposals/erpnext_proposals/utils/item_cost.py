@@ -101,26 +101,55 @@ def _price_from_list(item_code: str, price_list: str, uom: str | None, transacti
 	return flt(rows[0].get("price_list_rate")) if rows else None
 
 
-def _resolve_buying_price(item_code: str, uom: str | None, transaction_date) -> tuple:
+def _item_default_buying_price_list(item_code: str, company: str | None) -> str | None:
+	"""Lista de precios de COMPRA predeterminada del Item para la ``company`` (``Item Default.
+	default_price_list``), SOLO si esa Price List es de compra (``buying=1``). ``None`` si no hay default,
+	no hay company, o el default no es una lista de compra. Genérica: cualquier adaptador (p. ej. el
+	sincronizador de catálogo) la puebla al crear el producto; aquí solo se respeta, sin lógica de proveedor."""
+	if not company:
+		return None
+	pl = frappe.db.get_value("Item Default", {"parent": item_code, "company": company}, "default_price_list")
+	if pl and frappe.db.get_value("Price List", pl, "buying"):
+		return pl
+	return None
+
+
+def _resolve_buying_price(
+	item_code: str, uom: str | None, transaction_date, company: str | None = None
+) -> tuple:
 	"""Determina de forma DETERMINISTA y genérica el ``(price_list_rate, price_list)`` de compra aplicable.
 
-	Contrato de retorno ``(rate, price_list)`` — distingue EXISTENCIA de VALOR (un Item Price con
-	``price_list_rate = 0`` es un costo válido de 0, NO "sin precio"):
-	  - **Encontrado** (incluye rate ``0.0``) → ``(rate, price_list)`` con ``price_list`` **no** ``None``.
-	  - **No encontrado** (ninguna lista con Item Price aplicable) → ``(0.0, None)`` (fallbacks nativos).
-	  - **Ambiguo** (varias listas con precio y la configurada no está entre ellas, o no hay configurada) →
-	    ``(None, None)`` (el llamador lo marca ``ambiguo_price_list``; nunca se elige la primera).
+	Precedencia (ADR-0024 + overhaul NCE):
+	  1. **Lista de compra PREDETERMINADA del Item** por Company (``Item Default.default_price_list`` con
+	     ``buying=1``). Si está configurada:
+	       - con precio vigente en ella → se usa ESE precio (máxima prioridad; ignora otras listas);
+	       - SIN precio aplicable/vigente en ella → **NO se cae a otra lista**: se devuelve ``(None, None)``
+	         para que el llamador lo marque irresoluble (``ambiguo_price_list``) y el gate de snapshot
+	         bloquee la formalización (bloqueo por costo faltante).
+	  2. Si el Item **no** tiene lista de compra predeterminada aplicable → comportamiento previo: la lista
+	     configurada en Buying Settings si tiene precio; si no, única lista con precio; si varias, ambigüedad.
 
-	El discriminante para el llamador es ``price_list is not None`` (encontrado), **no** la verdad del rate.
-	"""
-	configured = get_buying_price_list()
+	Contrato ``(rate, price_list)``: distingue EXISTENCIA de VALOR (``price_list_rate = 0`` es costo
+	VÁLIDO de 0, no 'sin precio'). Encontrado → ``(rate, pl)`` con ``pl`` no None; no encontrado →
+	``(0.0, None)`` (fallbacks nativos); irresoluble/ambiguo → ``(None, None)``. Respeta UOM y vigencia
+	(vía ``_price_from_list``) y es estricta por Company (vía el default del Item)."""
 	hits = []
 	for pl in _buying_price_lists_with_price(item_code):
 		rate = _price_from_list(item_code, pl, uom, transaction_date)
 		if rate is not None:  # encontrado (incluye 0.0), no solo truthy
 			hits.append((pl, rate))
+	hits_map = dict(hits)
+	# (1) Lista de compra predeterminada del Item (por Company), con máxima prioridad.
+	default_pl = _item_default_buying_price_list(item_code, company)
+	if default_pl:
+		if default_pl in hits_map:
+			return hits_map[default_pl], default_pl
+		# Tiene lista predeterminada pero SIN precio vigente en ella → no usar otra lista; bloquear.
+		return None, None
+	# (2) Sin lista predeterminada aplicable → resolución previa (compatibilidad).
 	if not hits:
 		return 0.0, None
+	configured = get_buying_price_list()
 	if configured:
 		for pl, rate in hits:
 			if pl == configured:
@@ -185,7 +214,7 @@ def resolve_external_cost(
 		return _fixed(0.0, SRC_NO_PURCHASE)
 
 	# Resolver el costo CRUDO en su propia moneda: (source_amount, source_currency, source_label).
-	rate, price_list = _resolve_buying_price(item_code, uom or item.stock_uom, transaction_date)
+	rate, price_list = _resolve_buying_price(item_code, uom or item.stock_uom, transaction_date, company)
 	if rate is None:
 		# Varias listas aplicables sin criterio → ambigüedad (no se elige arbitrariamente).
 		return _fixed(None, SRC_AMBIGUOUS)

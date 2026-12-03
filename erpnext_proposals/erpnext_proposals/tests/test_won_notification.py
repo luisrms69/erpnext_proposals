@@ -1,8 +1,8 @@
 """Tests — issue #39 Fase 1 (2ª acción): correo de notificación al pasar una Quotation a `Ganada`.
 
 Cubre: gate del encolado (toggle OFF no encola; ON + destino encola post-commit/dedup; estricto por Company;
-destino ausente con toggle ON no encola); el correo se **encadena tras la creación del Project** (NO se encola
-en la transición) y **no se envía sin Project vinculado**; Email Template con contexto enriquecido
+destino ausente con toggle ON no encola); el correo se **encadena tras el handoff** (NO se encola
+en la transición) y se **envía aunque falten Project/OV** (sus bloques son opcionales); Email Template con contexto enriquecido
 (Project/productos/entregables) → subject/body renderizados; sin plantilla → fallback del app; save sin
 transición y transición != Ganada no encolan; el Project SIEMPRE se encola al ganar (incondicional).
 
@@ -85,7 +85,11 @@ class TestWonNotification(unittest.TestCase):
 			).insert(ignore_permissions=True)
 		# No comprable + UOM habilitada: fuerza aunque el Item ya exista de corridas previas (no abastecimiento;
 		# evita depender de 'Nos', que puede estar deshabilitada en el site de pruebas).
-		frappe.db.set_value("Item", ITEM, {"is_purchase_item": 0, "stock_uom": UOM})
+		# Overhaul NCE: behavior one_time a nivel Item → resuelve sin depender del Proposal Settings (que estas
+		# pruebas borran para los toggles del gate). Este módulo prueba la notificación, no la economía.
+		frappe.db.set_value(
+			"Item", ITEM, {"is_purchase_item": 0, "stock_uom": UOM, "proposal_economic_behavior": "one_time"}
+		)
 		if not frappe.db.exists("Proposal Template", TEMPLATE):
 			frappe.get_doc(
 				{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "t"}
@@ -374,14 +378,18 @@ class TestWonNotification(unittest.TestCase):
 		self.assertIsNone(self._has_job(captured, WON_JOB, q), "transición != Ganada no encola correo")
 		self.assertIsNone(self._has_job(captured, PROJ_JOB, q), "transición != Ganada no encola Project")
 
-	def test_10_does_not_send_without_linked_project(self):
-		# Requisito de orden: sin Project creado/vinculado el job NO envía (aunque toggle/correo OK).
+	def test_10_sends_even_without_linked_project(self):
+		# Nuevo contrato (handoff extendido, issue #39): el correo es INDEPENDIENTE de la existencia del
+		# Project/OV. Sin Project vinculado el job SÍ envía (la ausencia solo omite el bloque de Project);
+		# al vincularlo, el mismo job también envía. El render con/ sin Project/OV se cubre en
+		# test_auto_project_on_won.test_email_render_with_and_without_docs.
 		self._settings(self.company, email_on=True, email=EMAIL, template=ET_NAME)
 		q = self._make_ganada(self.company, self.cc)  # sin Project vinculado
-		self.assertEqual(self._run_job_capturing_email(q), {}, "sin Project vinculado no envía")
-		# Al vincular el Project, el mismo job SÍ envía.
+		self.assertNotEqual(
+			self._run_job_capturing_email(q), {}, "sin Project vinculado el correo igual se envía"
+		)
 		self._link_project(q, with_tasks=True)
-		self.assertNotEqual(self._run_job_capturing_email(q), {}, "con Project vinculado sí envía")
+		self.assertNotEqual(self._run_job_capturing_email(q), {}, "con Project vinculado también envía")
 
 
 if __name__ == "__main__":

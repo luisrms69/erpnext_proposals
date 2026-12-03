@@ -124,20 +124,27 @@ que presionar ningún botón: se genera al ver el reporte. La ventana por defect
 
 Lo que **NO cambia** entre escenarios, porque es el mismo proyecto vendido al mismo precio: el **TCV / valor
 total**, el **ingreso** (NRC, MRC y CAPEX), el **costo externo**, las **horas totales** y el **costo total de
-esfuerzo**. El ingreso recurrente (MRC) **no crece por alargar** el proyecto: su total contractual se mantiene
-y solo se **reparte** en más o menos meses (p. ej. $360 000 a 36 meses = $10 000/mes; a 24 meses = $15 000/mes,
-mismo total).
+esfuerzo**. Lo que la sensibilidad varía es la **duración de EJECUCIÓN**, no el **compromiso contractual**:
+el ingreso recurrente (MRC) conserva su **compromiso comercial fijo** —**el mismo número de cargos y el mismo
+importe por periodo** en todos los escenarios—. Un compromiso de 36 cargos de $10 000/mes **sigue siendo 36
+cargos de $10 000**, tanto si el proyecto se ejecuta en 24, 36 o 48 meses: alargar o acortar la ejecución **no
+diluye ni infla** el cargo recurrente contratado.
 
 Lo que **sí cambia**:
 
 - la **distribución temporal** del esfuerzo y, con ella, el **pico de horas por mes** —acortar concentra
-  (más h/mes), alargar diluye (menos h/mes)—;
-- el **MRC equivalente por mes** (columna del reporte): el mismo total contractual MRC repartido en la
-  duración del escenario (p. ej. $96 000 → $12 000/mes a 8 meses, $8 000/mes a 12, $6 000/mes a 16). Es una
-  lectura temporal, no un precio nuevo;
+  (más h/mes), alargar diluye (menos h/mes)—; las **horas totales** y el **costo de esfuerzo** no cambian,
+  solo **cuándo** se reconocen;
+- el **MRC equivalente por mes** (columna del reporte): el total contractual MRC dividido entre los meses de
+  **ejecución** del escenario. Es una lectura de **intensidad** del gasto a lo largo del proyecto, **no** el
+  cargo recurrente real (que se mantiene fijo en su compromiso). Sirve para comparar carga temporal entre
+  escenarios, no es un precio nuevo;
 - el **costo financiero** del CAPEX, porque el crédito se amortiza en más o menos meses; es el **único** costo
   que depende del tiempo, y por eso es lo único que mueve el **margen final** (el **margen operativo** se
   mantiene). Sin financiamiento, el margen final también es constante.
+
+> Los importes de la sensibilidad se muestran en la **misma moneda de la cotización** que el resto de la
+> Rentabilidad (si la cotización está en otra moneda, se convierten con el tipo de cambio del documento).
 
 Así se evita la lectura engañosa de «más duración = más margen»: alargar el proyecto no vende más; a lo sumo
 sube ligeramente el costo financiero y baja un poco el margen final.
@@ -171,6 +178,25 @@ No es lo mismo un costo de **$0 legítimo** que un costo **no encontrado**:
 
 Las líneas **no comprables** (servicios propios ejecutados con mano de obra) no muestran costo externo:
 su costo es el esfuerzo interno.
+
+### Esfuerzo con horas pero sin perfil/tarifa (costo desconocido vs. $0 legítimo)
+
+El mismo criterio aplica a la **mano de obra**: una actividad con **horas estimadas pero sin perfil
+(Designation) o sin tarifa determinada** tiene un costo **DESCONOCIDO**, que **no** es lo mismo que un $0
+legítimo (un perfil con tarifa 0 configurada). La actividad **sí aparece** en el listado de Mano de obra con
+costo 0, y además surge un **aviso no bloqueante** que indica **cuántas horas y en qué actividades** hay
+esfuerzo sin costear. Asigna el perfil/tarifa para que ese esfuerzo se refleje en el costo; mientras tanto, el
+margen puede verse mejor de lo real.
+
+### Actividades operativas en el listado
+
+Cuando un Item **vendido no tiene alcance propio** (p. ej. una licencia, un equipo o un servicio que no
+define actividades), el sistema genera para él una **actividad operativa** «Entregar — <item>» en el
+Proyecto (ver [Proyecto generado](proyecto-generado.md)). Esa misma actividad **aparece ahora en el listado
+de Mano de obra** de la Rentabilidad, con **horas y costo en 0** por ahora (su esfuerzo todavía no se
+parametriza). Así la evaluación refleja **todo** el trabajo operativo que el Proyecto materializará, sin
+omisiones. Es un comportamiento **general** (aplica a cualquier producto o servicio), no exclusivo de un
+tipo de Item. Un Item que **sí** tiene alcance propio no genera esta actividad (no se duplica el esfuerzo).
 
 ### Costos requeridos (incl. subcontratación)
 

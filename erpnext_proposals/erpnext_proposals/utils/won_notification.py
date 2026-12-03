@@ -17,12 +17,12 @@ from frappe import _
 
 
 def send_won_notification_email(quotation_name: str) -> None:
-	"""Job post-creación del Project: envía el correo de propuesta ganada al destino configurado por Company.
-	Guards re-chequeados en el job (el estado pudo cambiar entre encolar y ejecutar): solo envía si la
-	Quotation sigue `Ganada`, el toggle está ON, hay correo destino **y el Project ya está creado y vinculado**
-	(`proposal_project`). Este último guard materializa el requisito de orden: el correo nunca se envía antes de
-	existir el Project. Usa la Email Template si está configurada; si no, un fallback simple del app (nunca los
-	defaults técnicos de `sendmail`)."""
+	"""Job post-handoff: envía el correo de propuesta ganada al destino configurado por Company. Guards:
+	solo envía si la Quotation sigue `Ganada`, el toggle está ON y hay correo destino. El correo es una
+	comunicación **comercial** (áreas comercial/PMO/financiera): referencia **siempre** la Quotation, y el
+	**Project** y la **Sales Order** (con su estado comercial) **solo cuando existen** (se omite el bloque si
+	no). Es **INDEPENDIENTE** del éxito de la generación de documentos: puede faltar Project y/o SO y el
+	correo igual se envía con los bloques disponibles. **NUNCA** contiene información de fallos técnicos."""
 	quotation = frappe.get_doc("Quotation", quotation_name)
 	if quotation.get("workflow_state") != "Ganada":
 		return
@@ -37,12 +37,18 @@ def send_won_notification_email(quotation_name: str) -> None:
 	)
 	if not settings or not settings.send_won_notification_email or not settings.won_notification_email:
 		return
-	# Requisito de orden (flujo async): exige Project creado y vinculado antes de notificar.
+	# Project y Sales Order OPCIONALES: el correo NO depende de su existencia (independiente de fallos).
+	project = None
 	project_name = quotation.get("proposal_project")
-	if not project_name or not frappe.db.exists("Project", project_name):
-		return
-	project = frappe.get_doc("Project", project_name)
-	subject, message = _render_won_email(quotation, project, settings.won_notification_email_template)
+	if project_name and frappe.db.exists("Project", project_name):
+		project = frappe.get_doc("Project", project_name)
+	from erpnext_proposals.erpnext_proposals.utils.project import _existing_sales_order_for
+
+	so_name = _existing_sales_order_for(quotation_name)
+	sales_order = frappe.get_doc("Sales Order", so_name) if so_name else None
+	subject, message = _render_won_email(
+		quotation, project, sales_order, settings.won_notification_email_template
+	)
 	frappe.sendmail(
 		recipients=[settings.won_notification_email],
 		subject=subject,
@@ -52,12 +58,19 @@ def send_won_notification_email(quotation_name: str) -> None:
 	)
 
 
-def _build_email_context(quotation, project) -> dict:
-	"""Contexto Jinja para la Email Template: la Quotation (`as_dict`, campos planos como `{{ name }}`) más
-	datos ya **resueltos en Python** (sin depender de helpers Jinja ni de campos que podrían no existir al
-	enviar): cliente, compañía, Proposal Group, productos contratados, Project (id/nombre/enlace) y los
-	entregables/actividades del Project (tareas). `get_formatted_email(doc)` renderiza con este dict como
-	contexto plano, por lo que todas las claves son referenciables directamente en la plantilla."""
+def _so_status_label(sales_order) -> str:
+	"""Estado COMERCIAL legible de la Sales Order para el correo: «Borrador» si no está formalizada; si lo
+	está, su estado nativo (`status`) o «Formalizada» como respaldo."""
+	if sales_order.docstatus == 0:
+		return _("Borrador")
+	return sales_order.get("status") or _("Formalizada")
+
+
+def _build_email_context(quotation, project, sales_order) -> dict:
+	"""Contexto Jinja para la Email Template: la Quotation (`as_dict`) más datos resueltos en Python. El
+	**Project** y la **Sales Order** son OPCIONALES: sus claves quedan en `None` cuando el documento no existe
+	(la plantilla omite el bloque con `{% if project_id %}` / `{% if sales_order_id %}`). Sin información de
+	fallos: solo datos de documentos existentes."""
 	ctx = quotation.as_dict()
 	customer = quotation.get("party_name")
 	ctx["customer_display"] = (
@@ -71,46 +84,72 @@ def _build_email_context(quotation, project) -> dict:
 		{"item": (it.get("item_name") or it.get("item_code")), "qty": it.get("qty"), "uom": it.get("uom")}
 		for it in (quotation.get("items") or [])
 	]
-	ctx["project_id"] = project.name
-	ctx["project_display"] = project.get("project_name") or project.name
-	ctx["project_url"] = frappe.utils.get_url_to_form("Project", project.name)
-	# Entregables/actividades: padres (is_group) = entregables por producto; hijas = actividades ejecutables.
-	tasks = frappe.get_all(
-		"Task",
-		filters={"project": project.name},
-		fields=["subject", "is_group"],
-		order_by="is_group desc, creation asc",
+	# Project (opcional): claves presentes (None si no existe) + entregables/actividades.
+	ctx["project_id"] = project.name if project else None
+	ctx["project_display"] = (project.get("project_name") or project.name) if project else None
+	ctx["project_url"] = frappe.utils.get_url_to_form("Project", project.name) if project else None
+	if project:
+		tasks = frappe.get_all(
+			"Task",
+			filters={"project": project.name},
+			fields=["subject", "is_group"],
+			order_by="is_group desc, creation asc",
+		)
+		ctx["workstreams"] = [t.subject for t in tasks if t.is_group]
+		ctx["deliverables"] = [t.subject for t in tasks if not t.is_group]
+	else:
+		ctx["workstreams"] = []
+		ctx["deliverables"] = []
+	# Sales Order (opcional): id/enlace/estado comercial, None si no existe.
+	ctx["sales_order_id"] = sales_order.name if sales_order else None
+	ctx["sales_order_url"] = (
+		frappe.utils.get_url_to_form("Sales Order", sales_order.name) if sales_order else None
 	)
-	ctx["workstreams"] = [t.subject for t in tasks if t.is_group]
-	ctx["deliverables"] = [t.subject for t in tasks if not t.is_group]
+	ctx["sales_order_status"] = _so_status_label(sales_order) if sales_order else None
 	return ctx
 
 
-def _render_won_email(quotation, project, template_name: str | None) -> tuple[str, str]:
-	"""Devuelve (subject, message). Con Email Template válido: usa la **API nativa**
-	`Email Template.get_formatted_email(doc)` — que elige `response`/`response_html` según `use_html` y
-	renderiza con el contexto enriquecido (`_build_email_context`). Sin plantilla: fallback simple del app con
-	enlaces nativos a la Quotation y al Project."""
+def _render_won_email(quotation, project, sales_order, template_name: str | None) -> tuple[str, str]:
+	"""Devuelve (subject, message). Con Email Template válido: `get_formatted_email` con el contexto
+	enriquecido (Project/SO opcionales). Sin plantilla: fallback del app con enlace a la Quotation siempre, y
+	al Project y la Sales Order (con su estado) **solo cuando existen**."""
 	if template_name and frappe.db.exists("Email Template", template_name):
-		context = _build_email_context(quotation, project)
+		context = _build_email_context(quotation, project, sales_order)
 		formatted = frappe.get_doc("Email Template", template_name).get_formatted_email(context)
 		subject = formatted.get("subject")
 		message = formatted.get("message")
 		if subject and message:
 			return subject, message
 
-	# Fallback simple (nunca "No Subject" / "No Message").
+	# Fallback simple (nunca "No Subject" / "No Message"). Solo datos de documentos existentes.
 	title = quotation.get("proposal_title") or quotation.name
 	customer = quotation.get("party_name")
 	customer_name = (
 		(frappe.db.get_value("Customer", customer, "customer_name") or customer) if customer else "—"
 	)
-	q_url = frappe.utils.get_url_to_form("Quotation", quotation.name)
-	p_url = frappe.utils.get_url_to_form("Project", project.name)
-	project_display = project.get("project_name") or project.name
 	subject = _("Propuesta ganada: {0}").format(title)
-	message = _("La propuesta {0} de {1} ha sido marcada como Ganada y su Proyecto fue creado.").format(
-		quotation.name, customer_name
-	)
-	message += f'<br><a href="{q_url}">{quotation.name}</a> — <a href="{p_url}">{project_display}</a>'
+	message = _("La propuesta {0} de {1} ha sido marcada como Ganada.").format(quotation.name, customer_name)
+	links = [
+		'<a href="{0}">{1}</a> ({2})'.format(
+			frappe.utils.get_url_to_form("Quotation", quotation.name), quotation.name, _("Cotización")
+		)
+	]
+	if project:
+		links.append(
+			'<a href="{0}">{1}</a> ({2})'.format(
+				frappe.utils.get_url_to_form("Project", project.name),
+				project.get("project_name") or project.name,
+				_("Proyecto"),
+			)
+		)
+	if sales_order:
+		links.append(
+			'<a href="{0}">{1}</a> ({2} — {3})'.format(
+				frappe.utils.get_url_to_form("Sales Order", sales_order.name),
+				sales_order.name,
+				_("Orden de Venta"),
+				_so_status_label(sales_order),
+			)
+		)
+	message += "<br>" + " · ".join(links)
 	return subject, message

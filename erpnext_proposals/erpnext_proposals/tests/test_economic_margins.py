@@ -37,6 +37,14 @@ def _sale_unit(cost, margin_pct):
 	return _roundup2(cost / (1.0 - margin_pct / 100.0))
 
 
+def _occurrences(behavior, interval, commitment):
+	"""Nº de cargos del compromiso recurrente = commitment / paso (12 anual, 1 mensual). one_time → 1."""
+	if behavior != "recurring" or not commitment:
+		return 1
+	step = 12 if interval == "Year" else 1
+	return max(1, int(commitment // step))
+
+
 def _build_doc():
 	d = frappe.get_doc(
 		{
@@ -50,7 +58,11 @@ def _build_doc():
 		}
 	)
 	for code, cost, qty, beh, interval, commit, mpct in _LINES:
-		rate = _sale_unit(cost, mpct)
+		# Modelo contractual (ADR-0028/0029): el `rate` de la línea es el precio unitario CONTRACTUAL
+		# = precio por periodo x ocurrencias (igual que el cotizador: price_per_period x cycles). El motor
+		# DISTRIBUYE ese importe por periodos; el costo congelado (por periodo) se replica en cada ocurrencia.
+		occ = _occurrences(beh, interval, commit)
+		rate = _roundup2(_sale_unit(cost, mpct) * occ)
 		d.append(
 			"items",
 			{
@@ -100,7 +112,8 @@ class TestEconomicMargins(unittest.TestCase):
 		self.assertEqual(self.lines["ANUAL"]["occurrences"], 2)
 		self.assertEqual(self.lines["MENSUAL"]["occurrences"], 12)
 		self.assertEqual(self.lines["UNICO"]["occurrences"], 1)
-		# TCV ingreso por línea = ingreso_por_periodo * ocurrencias (sin inflar qty/rate).
+		# TCV ingreso por línea = precio_por_periodo * qty * ocurrencias. El motor DISTRIBUYE el importe
+		# contractual (rate = precio_por_periodo x ocurrencias) en las ocurrencias; qty = unidades reales.
 		self.assertAlmostEqual(self.lines["ANUAL"]["revenue"], _sale_unit(100.0, 15.0) * 10 * 2, places=2)
 		self.assertAlmostEqual(self.lines["MENSUAL"]["revenue"], _sale_unit(50.0, 25.0) * 15 * 12, places=2)
 		self.assertAlmostEqual(self.lines["UNICO"]["revenue"], _sale_unit(200.0, 40.0) * 5, places=2)

@@ -18,6 +18,7 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_cost_center,
 	get_test_item_group,
 	get_test_price_list,
+	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -61,8 +62,7 @@ class TestAutoProjectOnWon(unittest.TestCase):
 			frappe.get_doc(
 				{"doctype": "Customer", "customer_name": CUST, "customer_group": cg, "territory": terr}
 			).insert(ignore_permissions=True)
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
+		get_test_uom("Nos")  # garantiza la UOM HABILITADA (autocontenido; no depende del orden de la suite)
 		for code in (ITEM_OK, ITEM_NOPHASE):
 			if not frappe.db.exists("Item", code):
 				frappe.get_doc(
@@ -78,7 +78,10 @@ class TestAutoProjectOnWon(unittest.TestCase):
 					}
 				).insert(ignore_permissions=True)
 			# No comprable: este módulo prueba la creación de Project, no abastecimiento (fuerza aunque exista).
-			frappe.db.set_value("Item", code, "is_purchase_item", 0)
+			# Overhaul NCE: behavior one_time a nivel Item → resuelve sin depender del Proposal Settings.
+			frappe.db.set_value(
+				"Item", code, {"is_purchase_item": 0, "proposal_economic_behavior": "one_time"}
+			)
 		# Item COMPRABLE sin Scope propio (licencia/hardware): valida que llega a Ganada sin configurar nada
 		# de abastecimiento (ADR-0026: el bloqueo `sin_compra` fue eliminado).
 		if not frappe.db.exists("Item", ITEM_BUY):
@@ -94,7 +97,9 @@ class TestAutoProjectOnWon(unittest.TestCase):
 					"is_purchase_item": 1,
 				}
 			).insert(ignore_permissions=True)
-		frappe.db.set_value("Item", ITEM_BUY, "is_purchase_item", 1)
+		frappe.db.set_value(
+			"Item", ITEM_BUY, {"is_purchase_item": 1, "proposal_economic_behavior": "one_time"}
+		)
 		if not frappe.db.exists("Proposal Template", TEMPLATE):
 			frappe.get_doc(
 				{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "t"}
@@ -136,6 +141,20 @@ class TestAutoProjectOnWon(unittest.TestCase):
 
 	@classmethod
 	def tearDownClass(cls):
+		# Sales Orders ligadas a las Quotations de prueba → borrar ANTES que Quotations/Projects (enlaces).
+		for q in cls._q:
+			for so in frappe.get_all(
+				"Sales Order Item", filters={"prevdoc_docname": q}, pluck="parent", distinct=True
+			):
+				if frappe.db.exists("Sales Order", so):
+					try:
+						d = frappe.get_doc("Sales Order", so)
+						if d.docstatus == 1:
+							d.flags.ignore_linked_doctypes = True
+							d.cancel()
+						frappe.delete_doc("Sales Order", so, force=True, ignore_permissions=True)
+					except Exception:
+						pass
 		for p in cls._p:
 			for t in frappe.get_all("Task", filters={"project": p}, pluck="name"):
 				try:
@@ -382,6 +401,208 @@ class TestAutoProjectOnWon(unittest.TestCase):
 		cb = self._transition(qb, "Ganada")
 		self.assertIsNotNone(self._enqueued_job(ca, qa), "Company A encola (incondicional)")
 		self.assertIsNotNone(self._enqueued_job(cb, qb), "Company B también encola (incondicional)")
+
+	# ── Handoff de Sales Order (issue #39, extensión) ─────────────────────────
+	def _set_so_toggles(self, company, create=True, submit=False):
+		name = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
+		s = frappe.get_doc("Proposal Settings", name) if name else frappe.new_doc("Proposal Settings")
+		s.company = company
+		s.auto_create_sales_order_on_won = 1 if create else 0
+		s.auto_submit_sales_order_on_won = 1 if submit else 0
+		s.flags.ignore_permissions = True
+		s.save(ignore_permissions=True)
+
+	def _so_for(self, q):
+		return frappe.db.get_value(
+			"Sales Order Item", {"prevdoc_docname": q, "docstatus": ["<", 2]}, "parent"
+		)
+
+	def _won(self, item=ITEM_OK):
+		q = self._quotation(self.company, self.cc, item=item)
+		frappe.db.set_value("Quotation", q, "workflow_state", "Ganada", update_modified=False)
+		return q
+
+	def test_so_mode_off_no_sales_order(self):
+		self._set_so_toggles(self.company, create=False)
+		q = self._won()
+		auto_create_project_on_won(q)
+		self._track_project(q)
+		self.assertIsNone(self._so_for(q), "generación automática OFF → OV manual (no se crea)")
+
+	def test_so_mode_draft(self):
+		self._set_so_toggles(self.company, create=True, submit=False)
+		q = self._won()
+		auto_create_project_on_won(q)
+		proj = self._track_project(q)
+		so = self._so_for(q)
+		self.assertTrue(so, "se crea la OV")
+		so_doc = frappe.get_doc("Sales Order", so)
+		self.assertEqual(so_doc.docstatus, 0, "OV en borrador")
+		self.assertEqual(so_doc.project, proj, "OV.project = Project")
+		self.assertEqual(so_doc.cost_center, self.cc, "centro de costo en cabecera")
+		self.assertTrue(all(it.cost_center == self.cc for it in so_doc.items), "centro de costo en renglones")
+		self.assertEqual(frappe.db.get_value("Project", proj, "sales_order"), so, "Project↔OV enlazado")
+
+	def test_so_mode_submit(self):
+		self._set_so_toggles(self.company, create=True, submit=True)
+		q = self._won()
+		auto_create_project_on_won(q)
+		self._track_project(q)
+		so = self._so_for(q)
+		self.assertTrue(so)
+		self.assertEqual(frappe.get_doc("Sales Order", so).docstatus, 1, "OV formalizada")
+
+	def test_so_cost_center_authoritative_over_company_default(self):
+		"""Regresión (fallo de CI): si la Company declara un centro de costo por defecto DISTINTO al de la
+		propuesta, el mapeo nativo pre-asigna ESE default a los renglones de la OV y el hook (fill-if-empty)
+		no lo corrige. La OV creada automáticamente debe IMPONER el CC de la propuesta en cabecera y renglones.
+		Reproduce el escenario del sitio fresco de CI (Company.cost_center seteado por create_default_cost_center,
+		distinto al leaf que devuelve get_test_cost_center)."""
+		abbr = frappe.get_cached_value("Company", self.company, "abbr")
+		root = frappe.db.get_value("Cost Center", {"company": self.company, "is_group": 1}, "name")
+		alt = f"_AW Default CC - {abbr}"
+		created = False
+		if not frappe.db.exists("Cost Center", alt):
+			frappe.get_doc(
+				{
+					"doctype": "Cost Center",
+					"cost_center_name": "_AW Default CC",
+					"parent_cost_center": root,
+					"company": self.company,
+					"is_group": 0,
+				}
+			).insert(ignore_permissions=True)
+			created = True
+		self.assertNotEqual(alt, self.cc)  # precondición: el default difiere del CC de la propuesta
+		prev_default = frappe.db.get_value("Company", self.company, "cost_center")
+		frappe.db.set_value("Company", self.company, "cost_center", alt)
+		try:
+			self._set_so_toggles(self.company, create=True, submit=False)
+			q = self._won()
+			auto_create_project_on_won(q)
+			self._track_project(q)
+			so_doc = frappe.get_doc("Sales Order", self._so_for(q))
+			self.assertEqual(so_doc.cost_center, self.cc, "cabecera = CC de la propuesta")
+			self.assertTrue(
+				all(it.cost_center == self.cc for it in so_doc.items),
+				"renglones = CC de la propuesta (no el default de Company)",
+			)
+		finally:
+			frappe.db.set_value("Company", self.company, "cost_center", prev_default or "")
+			if created:
+				try:
+					frappe.delete_doc("Cost Center", alt, force=True, ignore_permissions=True)
+				except Exception:
+					pass
+
+	def test_so_idempotent_retry(self):
+		self._set_so_toggles(self.company, create=True)
+		q = self._won()
+		auto_create_project_on_won(q)
+		self._track_project(q)
+		so1 = self._so_for(q)
+		auto_create_project_on_won(q)  # reintento
+		n = len(
+			frappe.get_all("Sales Order Item", filters={"prevdoc_docname": q}, pluck="parent", distinct=True)
+		)
+		self.assertEqual(n, 1, "no duplica OV en reintentos")
+		self.assertEqual(self._so_for(q), so1)
+
+	def test_so_existing_manual_not_duplicated(self):
+		from erpnext.selling.doctype.quotation.quotation import make_sales_order
+
+		self._set_so_toggles(self.company, create=True)
+		q = self._won()
+		so = make_sales_order(q)
+		so.delivery_date = so.transaction_date  # lo captura el usuario en la GUI
+		so.flags.ignore_permissions = True
+		so.insert(ignore_permissions=True)  # OV manual previa
+		auto_create_project_on_won(q)
+		self._track_project(q)
+		n = len(
+			frappe.get_all("Sales Order Item", filters={"prevdoc_docname": q}, pluck="parent", distinct=True)
+		)
+		self.assertEqual(n, 1, "respeta la OV manual previa, no duplica")
+
+	def test_so_email_independent_of_doc_failures(self):
+		import erpnext_proposals.erpnext_proposals.utils.project as projmod
+		import erpnext_proposals.erpnext_proposals.utils.workflow_validations as wfmod
+
+		self._set_so_toggles(self.company, create=True)
+		q = self._won()
+		calls = {"email": 0}
+
+		def _boom(*a, **k):
+			raise RuntimeError("fallo simulado de documento")
+
+		def _spy_mail(doc):
+			calls["email"] += 1
+
+		o_proj, o_so, o_mail = (
+			projmod._create_project_on_won,
+			projmod._maybe_create_sales_order_on_won,
+			wfmod._maybe_enqueue_won_notification,
+		)
+		projmod._create_project_on_won = _boom
+		projmod._maybe_create_sales_order_on_won = _boom
+		wfmod._maybe_enqueue_won_notification = _spy_mail
+		try:
+			auto_create_project_on_won(q)  # NO debe propagar
+		finally:
+			projmod._create_project_on_won = o_proj
+			projmod._maybe_create_sales_order_on_won = o_so
+			wfmod._maybe_enqueue_won_notification = o_mail
+		self.assertEqual(calls["email"], 1, "el correo se encola pese a fallos de Project y OV")
+
+	def test_so_submit_failure_keeps_draft(self):
+		from erpnext.selling.doctype.sales_order.sales_order import SalesOrder
+
+		self._set_so_toggles(self.company, create=True, submit=True)
+		q = self._won()
+		orig = SalesOrder.on_submit
+
+		def _boom(self):
+			raise frappe.ValidationError("submit simulado falla")
+
+		SalesOrder.on_submit = _boom
+		try:
+			auto_create_project_on_won(q)  # NO debe propagar
+		finally:
+			SalesOrder.on_submit = orig
+		self._track_project(q)
+		so = self._so_for(q)
+		self.assertTrue(so, "la OV existe")
+		self.assertEqual(
+			frappe.get_doc("Sales Order", so).docstatus, 0, "se conserva en borrador tras fallo de submit"
+		)
+
+	def test_email_render_with_and_without_docs(self):
+		from erpnext_proposals.erpnext_proposals.utils.won_notification import _render_won_email
+
+		self._set_so_toggles(self.company, create=True)
+		q = self._won()
+		auto_create_project_on_won(q)
+		proj = self._track_project(q)
+		so = self._so_for(q)
+		qdoc = frappe.get_doc("Quotation", q)
+		pdoc = frappe.get_doc("Project", proj)
+		sodoc = frappe.get_doc("Sales Order", so)
+		# Con Project y OV: ambos bloques presentes.
+		_s, m = _render_won_email(qdoc, pdoc, sodoc, None)
+		self.assertIn(q, m)
+		self.assertIn(proj, m)
+		self.assertIn(so, m)
+		self.assertIn("Orden de Venta", m)
+		# Sin Project ni OV: solo la Quotation; sin esos bloques.
+		_s2, m2 = _render_won_email(qdoc, None, None, None)
+		self.assertIn(q, m2)
+		self.assertNotIn(proj, m2)
+		self.assertNotIn(so, m2)
+		self.assertNotIn("Orden de Venta", m2)
+		# NUNCA información de fallos técnicos en el correo.
+		for bad in ("Traceback", "traceback", "excepci", "fallo", "falló"):
+			self.assertNotIn(bad, m)
+			self.assertNotIn(bad, m2)
 
 
 if __name__ == "__main__":

@@ -50,7 +50,23 @@ def get_test_company() -> str:
 				"country": "Mexico",
 			}
 		).insert(ignore_permissions=True)
+	_ensure_economic_default(TEST_COMPANY)
 	return TEST_COMPANY
+
+
+def _ensure_economic_default(company: str) -> None:
+	"""Overhaul NCE: el one_time dejó de ser implícito en el código y es un DEFAULT por Company. Las pruebas
+	que crean propuestas formales sin configurar economía necesitan ese default para que sus Items resuelvan
+	(equivale a la semántica previa "sin regla → one_time"). Se fija a nivel Company de pruebas; cada test que
+	valide la resolución específica (regla/default/unresolved) lo sobrescribe en su cuerpo. Solo se establece
+	si falta o está vacío (no clobbera una configuración explícita del test)."""
+	name = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
+	if not name:
+		frappe.get_doc(
+			{"doctype": "Proposal Settings", "company": company, "default_economic_behavior": "one_time"}
+		).insert(ignore_permissions=True)
+	elif not frappe.db.get_value("Proposal Settings", name, "default_economic_behavior"):
+		frappe.db.set_value("Proposal Settings", name, "default_economic_behavior", "one_time")
 
 
 def _ensure_shared_masters() -> None:

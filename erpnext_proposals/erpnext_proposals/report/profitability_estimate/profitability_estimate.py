@@ -7,6 +7,7 @@ from erpnext_proposals.erpnext_proposals.utils.cost_matrix import (
 	get_matrix_last_updated,
 	is_matrix_populated,
 )
+from erpnext_proposals.erpnext_proposals.utils.economic_calendar import get_economic_evaluation
 from erpnext_proposals.erpnext_proposals.utils.phase import phase_label, phase_sequence
 
 TOLERANCE = 0.01  # tolerance for Q/C numeric checks
@@ -135,6 +136,28 @@ def get_profitability_data(quotation_name: str) -> dict:
 
 	txn = quotation.get("transaction_date")
 
+	# ── Fuente común de cálculo (ADR-0018/0028) ──────────────────────────
+	# El costo externo CONTRACTUAL por línea lo aporta el MOTOR de Evaluación Económica: para lo recurrente
+	# replica el costo por periodo en cada ocurrencia del compromiso (costo_periodo x ocurrencias), igual que
+	# el ingreso es el valor contractual. Así la Rentabilidad y la Evaluación Económica reconcilian ingresos,
+	# costos y márgenes (sin dos cálculos divergentes). El motor opera en moneda BASE (ADR-0024); aquí se
+	# consume en base y la presentación en Quotation.currency se aplica igual que al resto de los costos.
+	_ev = get_economic_evaluation(quotation_name)
+	_ext_contractual = {
+		(ln["origin"], ln["item_code"]): flt(ln["external"])
+		for g in _ev["groups"].values()
+		for ln in g["lines"]
+	}
+
+	def _contractual_external(origin, item_code, qty, per_period_rate):
+		"""Costo externo CONTRACTUAL de la línea desde el motor (único cálculo). Devuelve (unit, total) en base,
+		consistentes (unit x qty == total). Fallback a costo por periodo x qty si el motor no generó la línea."""
+		total = _ext_contractual.get((origin, item_code))
+		if total is None:
+			total = flt(flt(qty) * flt(per_period_rate))
+		unit = (total / qty) if qty else flt(per_period_rate)
+		return flt(unit), flt(total)
+
 	def _external(item_code, uom, locked, frozen_rate, frozen_source):
 		# Materializado en la fila (marcador frozen_source) → usar; compat legacy: submitted con locked.
 		if frozen_source or (is_submitted and locked):
@@ -162,7 +185,7 @@ def get_profitability_data(quotation_name: str) -> dict:
 			item.get("proposal_frozen_cost_source"),
 		)
 		qty = flt(item.qty)
-		total = flt(qty * rate)
+		cost_per_unit, total = _contractual_external("sold", item.item_code, qty, rate)
 		total_item_cost += total
 		item_cost_rows.append(
 			{
@@ -170,7 +193,7 @@ def get_profitability_data(quotation_name: str) -> dict:
 				"item_name": item.item_name,
 				"item_code": item.item_code,
 				"qty": qty,
-				"cost_per_unit": rate,
+				"cost_per_unit": cost_per_unit,
 				"total_cost": total,
 				"source": source,
 			}
@@ -185,7 +208,7 @@ def get_profitability_data(quotation_name: str) -> dict:
 			ri.get("frozen_cost_source"),
 		)
 		qty = flt(ri.qty)
-		total = flt(qty * rate)
+		cost_per_unit, total = _contractual_external("required", ri.item, qty, rate)
 		total_item_cost += total
 		item_cost_rows.append(
 			{
@@ -193,7 +216,7 @@ def get_profitability_data(quotation_name: str) -> dict:
 				"item_name": frappe.db.get_value("Item", ri.item, "item_name") or ri.item,
 				"item_code": ri.item,
 				"qty": qty,
-				"cost_per_unit": rate,
+				"cost_per_unit": cost_per_unit,
 				"total_cost": total,
 				"source": source,
 			}
