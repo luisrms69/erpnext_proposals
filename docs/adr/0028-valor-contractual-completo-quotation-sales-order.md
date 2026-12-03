@@ -5,6 +5,8 @@
 **Rama:** feat/nce-saas-lifecycle → version-16
 **Relacionado:** **supersede parcialmente** [ADR-0018 §3](0018-evaluacion-economica-por-periodos.md) (Quotation por periodo); **enmienda** [ADR-0020](0020-contrato-economico-project.md) (base de distribución); alinea [ADR-0017](0017-required-items-modelo-economico-aditivo.md)/[ADR-0024](0024-costo-externo-multimoneda.md) (base del costo). Continúa en [ADR-0029](0029-facturacion-recurrente-subscription.md).
 
+> **⚠️ Enmienda 2026-12-02 (tras prueba funcional + ADR-0029):** la **Quotation** conserva el valor contractual completo de **todos** los renglones (recurrentes y no recurrentes). La **Sales Order** representa el valor contractual completo **solo de los renglones NO recurrentes**; los renglones **recurrentes NO generan Sales Order** — su contrato/facturación vive en **Subscription** (ADR-0029), y el Project consolida la rentabilidad. Una propuesta exclusivamente recurrente **no crea OV**.
+
 ---
 
 ## Contexto

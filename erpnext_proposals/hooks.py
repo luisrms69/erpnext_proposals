@@ -41,7 +41,11 @@ fixtures = [
 	{
 		"doctype": "Custom Field",
 		"filters": [
-			["dt", "in", ["Quotation", "Task", "Item", "Quotation Item", "File", "Print Format"]],
+			[
+				"dt",
+				"in",
+				["Quotation", "Task", "Item", "Quotation Item", "File", "Print Format", "Subscription"],
+			],
 			[
 				"fieldname",
 				"in",
@@ -120,6 +124,7 @@ fixtures = [
 					"proposal_distribute_over_term",
 					"proposal_data_section",
 					"proposal_data_col",
+					"proposal_quotation",
 				],
 			],
 		],
@@ -332,6 +337,21 @@ doc_events = {
 	# Ver utils/official_document_protection.py.
 	"File": {
 		"on_trash": "erpnext_proposals.erpnext_proposals.utils.official_document_protection.protect_official_document_on_trash",
+	},
+	# Trazabilidad recurrente (ADR-0029): las Sales Invoice generadas por una Subscription no reciben
+	# `project` de forma nativa. Este hook propaga el Project del Subscription (CF proposal_project; o
+	# derivado de proposal_quotation→proposal_project) a la factura y sus renglones, para que la
+	# rentabilidad nativa del Project (Project.total_billed_amount) reconozca el ingreso recurrente.
+	# Conserva el cost_center nativo (no lo sobrescribe). Ver utils/subscription.py.
+	"Sales Invoice": {
+		"validate": "erpnext_proposals.erpnext_proposals.utils.subscription.propagate_project_from_subscription",
+	},
+	# Trazabilidad recurrente (ADR-0029): valida la coherencia entre los dos vínculos propios de Subscription
+	# (proposal_project ↔ proposal_quotation) cuando ambos están presentes; admite adendas; conserva la
+	# independencia funcional de cada vínculo. Ver utils/subscription.py.
+	"Subscription": {
+		"validate": "erpnext_proposals.erpnext_proposals.utils.subscription.validate_subscription_proposal_links",
+		"before_update_after_submit": "erpnext_proposals.erpnext_proposals.utils.subscription.validate_subscription_proposal_links",
 	},
 }
 

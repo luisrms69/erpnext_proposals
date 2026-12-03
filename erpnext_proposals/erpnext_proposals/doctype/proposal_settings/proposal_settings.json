@@ -181,8 +181,8 @@
    "label": "Crear Proyecto automáticamente (deprecado)"
   },
   {
-   "default": "1",
-   "description": "Si está activo, al ganar la propuesta se crea automáticamente la Orden de Venta (mapeo nativo de ERPNext) en un job posterior al commit, en BORRADOR. Acción INDEPENDIENTE de la creación del Project y del correo. Si está desactivado, la OV se crea manualmente con el botón nativo. ON por defecto.",
+   "default": "0",
+   "description": "Si está activo, al ganar la propuesta se crea automáticamente la Orden de Venta (mapeo nativo de ERPNext) en un job posterior al commit, en BORRADOR. Acción INDEPENDIENTE de la creación del Project y del correo. Si está desactivado, la OV se crea manualmente con el botón nativo. OFF por defecto (suspendido hasta definir el handoff operativo; ver ADR-0029).",
    "fieldname": "auto_create_sales_order_on_won",
    "fieldtype": "Check",
    "label": "Generar automáticamente Orden de Venta"
