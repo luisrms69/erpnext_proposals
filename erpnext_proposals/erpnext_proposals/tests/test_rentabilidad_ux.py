@@ -127,6 +127,7 @@ class TestRentabilidadUX(unittest.TestCase):
 		_price(IT_REQ, 150)
 		# IT_NONE: deliberadamente sin Item Price ni last_purchase/valuation → sin_costo.
 		cls._quotations = []
+		cls._settings_company = None
 		frappe.db.commit()  # nosemgrep — fixtures de test
 
 	@classmethod
@@ -138,6 +139,10 @@ class TestRentabilidadUX(unittest.TestCase):
 				except Exception:
 					pass
 		frappe.db.set_single_value("Buying Settings", "buying_price_list", cls._prev_bpl or "")
+		if getattr(cls, "_settings_company", None):
+			nm = frappe.db.get_value("Proposal Settings", {"company": cls._settings_company}, "name")
+			if nm:
+				frappe.delete_doc("Proposal Settings", nm, force=True, ignore_permissions=True)
 		cleanup_fiscal_year(getattr(cls, "_fy", None))
 		frappe.db.commit()  # nosemgrep — limpieza de test
 		super().tearDownClass()
@@ -233,3 +238,103 @@ class TestRentabilidadUX(unittest.TestCase):
 		self.assertAlmostEqual(t["margin"], t["revenue"] - t["total_cost"], places=2)
 		self.assertGreater(t["labor"], 0)  # MO interna del Scope
 		self.assertGreater(t["external"], 0)  # costo del Required Item
+
+	# 7) Reconciliación Rentabilidad <-> Evaluación Económica (licenciamiento recurrente).
+	#    La Rentabilidad consume el MOTOR como fuente común: el costo externo CONTRACTUAL (costo por periodo
+	#    x ocurrencias del compromiso) reconcilia ingresos, costos y márgenes. Company/Quotation MXN → factor 1.
+	def _settings_recurring_itbuy(self):
+		"""Proposal Settings de la company con regla IT_BUY → recurring Month/1 y plazo base 12. El hook de
+		materialización en Borrador resuelve así el comportamiento recurrente (como una propuesta real)."""
+		name = frappe.db.get_value("Proposal Settings", {"company": self.company}, "name")
+		s = frappe.get_doc("Proposal Settings", name) if name else frappe.new_doc("Proposal Settings")
+		s.company = self.company
+		s.set("economic_behavior_rules", [])
+		s.append(
+			"economic_behavior_rules",
+			{
+				"source_type": "Item",
+				"source": IT_BUY,
+				"economic_behavior": "recurring",
+				"interval": "Month",
+				"interval_count": 1,
+			},
+		)
+		s.default_contract_term_months = 12
+		s.default_economic_behavior = "one_time"
+		s.flags.ignore_permissions = True
+		s.save(ignore_permissions=True)
+		self.__class__._settings_company = self.company
+
+	def _make_recurring_license(self):
+		"""Quotation (Borrador) con un Item recurrente comprable (licenciamiento): rate CONTRACTUAL y la economía
+		recurrente MATERIALIZADA por el hook desde Proposal Settings; compromiso 12 meses. MO interna atribuida al
+		mismo Item. Costo externo por periodo = Buying Item Price (300)."""
+		self._settings_recurring_itbuy()
+		doc = frappe.get_doc(
+			{
+				"doctype": "Quotation",
+				"quotation_to": "Customer",
+				"party_name": self.customer,
+				"proposal_group": "RUXREC-" + frappe.generate_hash(length=8),
+				"company": self.company,
+				"currency": "MXN",
+				"transaction_date": frappe.utils.today(),
+				"workflow_state": "Borrador",
+				"proposal_template": TMPL,
+				"proposal_cost_center": self.cc,
+				"selling_price_list": self.pl,
+				"proposal_contract_term_months": 12,
+				"items": [
+					{
+						"item_code": IT_BUY,
+						"item_name": IT_BUY,
+						"qty": 2,
+						"rate": 6000,  # precio unitario CONTRACTUAL (500/periodo x 12)
+						"uom": "Nos",
+					}
+				],
+			}
+		)
+		doc.insert(ignore_permissions=True, ignore_mandatory=True)
+		doc = frappe.get_doc("Quotation", doc.name)
+		doc.append(
+			"quotation_scope_items",
+			{
+				"scope_item": "_RUX SC",
+				"code": "_RUX SC",
+				"title": "Configuración interna",
+				"item_code": IT_BUY,
+				"activity_type": ACT,
+				"designation": "",
+				"include_in_proposal": 1,
+				"estimated_hours": 10,
+				"costing_rate": 100,
+				"rate_source": "matrix",
+				"planned_start_offset_days": "0",
+				"planned_duration_days": 0,
+			},
+		)
+		doc.save(ignore_permissions=True)
+		self.__class__._quotations.append(doc.name)
+		return doc
+
+	def test_profitability_reconciles_with_engine_recurring(self):
+		from erpnext_proposals.erpnext_proposals.report.profitability_estimate.profitability_estimate import (
+			get_profitability_data,
+		)
+		from erpnext_proposals.erpnext_proposals.utils.economic_calendar import get_economic_evaluation
+
+		doc = self._make_recurring_license()
+		ev = get_economic_evaluation(doc.name)["totals"]
+		p = get_profitability_data(doc.name)["totals"]
+
+		# El costo externo es CONTRACTUAL: 300/periodo x 2 licencias x 12 ocurrencias = 7200 (antes: 600).
+		self.assertAlmostEqual(p["item_cost"], 7200.0, places=2)
+		# MO: 10 h x 100 = 1000 (misma lógica en reporte y motor).
+		self.assertAlmostEqual(p["labor_cost"], 1000.0, places=2)
+		# Reconciliación plena Rentabilidad <-> Evaluación Económica (MXN, factor de presentación 1).
+		self.assertAlmostEqual(p["net_total"], ev["revenue"], places=2)
+		self.assertAlmostEqual(p["labor_cost"], ev["labor"], places=2)
+		self.assertAlmostEqual(p["item_cost"], ev["external"], places=2)
+		self.assertAlmostEqual(p["total_cost"], ev["total_cost"], places=2)
+		self.assertAlmostEqual(p["margin"], ev["margin"], places=2)
