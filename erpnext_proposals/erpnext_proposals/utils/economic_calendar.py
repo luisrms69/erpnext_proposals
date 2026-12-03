@@ -411,6 +411,19 @@ def get_economic_calendar(quotation_name: str) -> dict:
 	}
 
 
+# Etiqueta de la UNIDAD del periodo recurrente (meses por cargo → nombre legible). Solo presentación.
+_PERIOD_UNIT = {
+	1: "mes",
+	2: "bimestre",
+	3: "trimestre",
+	4: "cuatrimestre",
+	6: "semestre",
+	12: "año",
+	24: "bienio",
+	36: "trienio",
+}
+
+
 def _temporal_rows(groups: dict, effort_rows: list, financing: dict | None) -> list:
 	"""Proyección DESCRIPTIVA de la trazabilidad temporal: **una fila por patrón/componente** (no por mes).
 	Colapsa la repetición mensual de MRC/recurrentes en un rango ``Desde…Hasta``; el esfuerzo distribuido lleva
@@ -421,7 +434,20 @@ def _temporal_rows(groups: dict, effort_rows: list, financing: dict | None) -> l
 		for line in groups[gk]["lines"]:
 			occ = line.get("impact_periods") or [0]
 			is_rec = line["behavior"] == "recurring"
-			freq = "Mensual" if is_rec else "Único"
+			# Periodicidad REAL del recurrente: meses por cargo = compromiso / nº de cargos. Presentación de la
+			# frecuencia y la UNIDAD correctas (p. ej. una línea anual → "Anual" / "año", no siempre "/mes").
+			# Solo re-expresa datos ya calculados; NO altera importes ni totales.
+			period_months = (
+				(cint(line.get("commitment")) // line["occurrences"])
+				if (is_rec and line.get("occurrences"))
+				else 0
+			)
+			unit = (
+				(_PERIOD_UNIT.get(period_months) or (f"{period_months} meses" if period_months else None))
+				if is_rec
+				else None
+			)
+			freq = (line.get("cadence") or "Recurrente") if is_rec else "Único"
 			if line["revenue"]:
 				rows.append(
 					{
@@ -431,7 +457,8 @@ def _temporal_rows(groups: dict, effort_rows: list, financing: dict | None) -> l
 						"to": occ[-1],
 						"frequency": freq,
 						"amount": line["revenue_per_period"] if is_rec else line["revenue"],
-						"monthly": is_rec,
+						"monthly": bool(is_rec and period_months == 1),
+						"unit": unit,
 					}
 				)
 			if line["external"]:
@@ -443,7 +470,8 @@ def _temporal_rows(groups: dict, effort_rows: list, financing: dict | None) -> l
 						"to": occ[-1],
 						"frequency": freq,
 						"amount": line["external_per_period"] if is_rec else line["external"],
-						"monthly": is_rec,
+						"monthly": bool(is_rec and period_months == 1),
+						"unit": unit,
 					}
 				)
 	for er in effort_rows:
@@ -657,7 +685,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			# compromiso base (p. ej. 9,600 / 12 = 800); la sensibilidad de duración varía solo el nº de
 			# ocurrencias (n), no el por-periodo; en el escenario base (n == base_occ) Σ periodos == total.
 			# El COSTO externo `ext_rate` sigue siendo POR PERIODO (costo del proveedor por ocurrencia): se
-			# REPLICA por ocurrencia (× n = costo contractual), respetando que la periodicidad de compra la
+			# REPLICA por ocurrencia (x n = costo contractual), respetando que la periodicidad de compra la
 			# fija su propio `step`/ocurrencias (puede diferir de la de venta).
 			base_occ = len(_occurrence_periods(behavior, step, cint(commitment))) or 1
 			eff_rev = flt(revenue_amt) / base_occ
@@ -1085,6 +1113,10 @@ def present_in_quote_currency(model: dict) -> dict:
 
 	conv(model["totals"], _PRESENT_MONEY_KEYS)
 	conv(model.get("effort_totals") or {}, ("cost",))
+	# Esfuerzo de nivel superior (sección "Mano de obra" del PF): convertir TARIFA y COSTO a la moneda de la
+	# cotización, igual que el esfuerzo por línea. Antes quedaban en base → mezcla MXN/USD en el reporte.
+	for e in model.get("effort") or []:
+		conv(e, ("rate", "cost"))
 	conv(model.get("apu") or {}, _PRESENT_MONEY_KEYS)
 	for p in model["periods"]:
 		conv(p, _PRESENT_MONEY_KEYS)
