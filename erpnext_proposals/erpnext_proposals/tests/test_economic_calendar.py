@@ -525,7 +525,10 @@ class TestEconomicCalendar(unittest.TestCase):
 		s.flags.ignore_permissions = True
 		s.save(ignore_permissions=True)
 
-	def _make_quotation(self, company, sold, term=None, scope_rows=None):
+	def _make_quotation(self, company, sold, term=None, scope_rows=None, rate=1000):
+		# `rate` es el VALOR CONTRACTUAL de cada línea (no el importe por periodo). Para lo recurrente, el
+		# motor DISTRIBUYE este importe en las ocurrencias de la cadencia (ADR-0028/0029); p. ej. una línea
+		# de 12000 recurrente mensual a 12 meses → 1000/periodo, total 12000.
 		cc = self.cc_a if company == self.company_a else self.cc_b
 		doc = frappe.get_doc(
 			{
@@ -540,7 +543,7 @@ class TestEconomicCalendar(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": cc,
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in sold
+					{"item_code": c, "item_name": c, "qty": 1, "rate": rate, "uom": "Nos"} for c in sold
 				],
 			}
 		)
@@ -664,16 +667,19 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertEqual(cal["totals"]["revenue"], 1000.0)
 
 	def test_08_recurring_revenue_every_month(self):
+		# Línea contractual 12000 recurrente mensual a 12 meses → el motor DISTRIBUYE 1000/periodo.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=12000)
 		cal = self._cal(q.name)
 		self.assertEqual(cal["horizon"], 12)
 		self.assertTrue(all(p["revenue"] == 1000.0 for p in cal["periods"]))
 		self.assertEqual(cal["totals"]["revenue"], 12000.0)
 
 	def test_09_recurring_purchasable_revenue_and_external(self):
+		# Ingreso = valor contractual (12000) distribuido; el costo externo (compra 300/periodo) se
+		# replica por periodo → 3600, independiente del precio de venta.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC_BUY, "recurring", "Month", 1)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC_BUY], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC_BUY], term=12, rate=12000)
 		cal = self._cal(q.name)
 		self.assertEqual(cal["totals"]["revenue"], 12000.0)
 		self.assertEqual(cal["totals"]["external"], 3600.0)  # 300 x 12
@@ -697,8 +703,9 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertEqual(cal["totals"]["revenue"], 1000.0)  # tratado como one_time
 
 	def test_12_quarterly_cadence(self):
+		# Cadencia trimestral a 12 meses → 4 ocurrencias [0,3,6,9]. Línea contractual 4000 → 1000 por cargo.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 3)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=4000)
 		cal = self._cal(q.name)
 		months_with_revenue = [p["period"] for p in cal["periods"] if p["revenue"]]
 		self.assertEqual(months_with_revenue, [0, 3, 6, 9])
@@ -745,29 +752,46 @@ class TestEconomicCalendar(unittest.TestCase):
 
 	# ── materialización en Draft (B7) ─────────────────────────────────────
 	def test_17_draft_materialized_ignores_later_settings_resync_refreshes(self):
+		# Modelo contractual (ADR-0028/0029): el TOTAL de ingreso es el valor contractual de la línea (12000),
+		# invariante a la cadencia; el comportamiento (recurring/one_time) solo cambia la DISTRIBUCIÓN. Por eso
+		# la materialización en Draft se observa en la distribución, no en el total.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
-		self.assertEqual(self._cal(q.name)["totals"]["revenue"], 12000.0)
-		# B7: cambiar Settings NO altera un Draft ya materializado (no auto-propagación).
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=12000)
+		cal = self._cal(q.name)
+		self.assertEqual(cal["totals"]["revenue"], 12000.0)
+		self.assertEqual(sum(1 for p in cal["periods"] if p["revenue"]), 12)  # recurrente: 12 periodos
+		self.assertAlmostEqual(cal["periods"][0]["revenue"], 1000.0)
+		# B7: cambiar Settings NO altera un Draft ya materializado (no auto-propagación): sigue recurrente,
+		# misma distribución en 12 periodos.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "one_time", None, None)])
 		self.assertEqual(
-			self._cal(q.name)["totals"]["revenue"],
-			12000.0,
+			sum(1 for p in self._cal(q.name)["periods"] if p["revenue"]),
+			12,
 			"El Draft materializado no refleja cambios posteriores en Proposal Settings",
 		)
-		# El resync explícito SÍ refresca la economía desde los masters vigentes.
+		# El resync explícito SÍ refresca la economía desde los masters vigentes: ahora one_time concentra
+		# todo el valor contractual en el Mes 0 (el total NO cambia; cambia la distribución).
 		from erpnext_proposals.erpnext_proposals.utils.quotation import resync_scope_from_catalog
 
 		resync_scope_from_catalog(q.name)
+		cal3 = self._cal(q.name)
 		self.assertEqual(
-			self._cal(q.name)["totals"]["revenue"],
-			1000.0,
-			"El resync explícito refresca la economía materializada",
+			cal3["totals"]["revenue"], 12000.0, "El valor contractual total es invariante a la cadencia"
+		)
+		self.assertEqual(
+			cal3["periods"][0]["revenue"],
+			12000.0,
+			"El resync explícito refresca a one_time: todo el ingreso en el Mes 0",
+		)
+		self.assertTrue(
+			all(p["revenue"] == 0.0 for p in cal3["periods"][1:]),
+			"one_time concentra el ingreso en el Mes 0",
 		)
 
 	def test_18_frozen_snapshot_ignores_later_settings(self):
+		# Línea contractual 12000 recurrente; el snapshot congela comportamiento y total (12000).
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)], term=12)
-		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
+		q = self._make_quotation(self.company_a, sold=[IT_REC], term=12, rate=12000)
 		doc = self._transition(frappe.get_doc("Quotation", q.name))
 		self.assertEqual(doc.docstatus, 1)
 		frozen_total = self._cal(q.name)["totals"]["revenue"]
@@ -791,12 +815,14 @@ class TestEconomicCalendar(unittest.TestCase):
 		)
 
 	def _make_sensitivity_q(self, term=36, hours=1800, dur_days=1080, financing_rate=18.0):
-		"""Quotation base_D=36 con NRC 50k, MRC 1k/mes, CAPEX 400k (adquisición 100k) y labor de 1800h
-		distribuida uniformemente sobre el plazo (offset 0, duración 1080 días = 36 meses → 50 h/mes)."""
+		"""Quotation base_D=36 con NRC 50k, MRC contractual 36k (1000/mes x 36 que el motor DISTRIBUYE),
+		CAPEX 400k (adquisición 100k) y labor de 1800h distribuida uniformemente sobre el plazo
+		(offset 0, duración 1080 días = 36 meses → 50 h/mes). La línea recurrente lleva el VALOR
+		CONTRACTUAL completo (36000), no el importe por periodo (ADR-0028/0029)."""
 		self._sensitivity_rules()
 		q = self._make_q_custom(
 			self.company_a,
-			lines=[(IT_ONE, 1, 50000), (IT_REC, 1, 1000), (IT_CAPEX, 1, 400000)],
+			lines=[(IT_ONE, 1, 50000), (IT_REC, 1, 36000), (IT_CAPEX, 1, 400000)],
 			term=term,
 			scope_rows=[
 				{
@@ -1487,10 +1513,13 @@ class TestEconomicCalendar(unittest.TestCase):
 				get_economic_evaluation(q.name)
 
 	def test_33b_valid_recurrence_ok(self):
-		for interval, cnt, expected in [("Month", 1, 12000.0), ("Month", 3, 4000.0), ("Year", 1, 1000.0)]:
+		# El total de ingreso recurrente es el VALOR CONTRACTUAL de la línea (el motor lo DISTRIBUYE en las
+		# ocurrencias de la cadencia, no lo multiplica). Cadencias válidas distintas evalúan sin error y el
+		# total reconcilia con el importe contractual sin importar el número de cargos.
+		for interval, cnt, contractual in [("Month", 1, 12000.0), ("Month", 3, 4000.0), ("Year", 1, 1000.0)]:
 			self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", interval, cnt)])
-			q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
-			self.assertEqual(get_economic_evaluation(q.name)["totals"]["revenue"], expected)
+			q = self._make_q_custom(self.company_a, lines=[(IT_REC, 1, contractual)], term=12)
+			self.assertEqual(get_economic_evaluation(q.name)["totals"]["revenue"], contractual)
 
 	# ── MRC requiere plazo; NRC/CAPEX no (A-H) ───────────────────────────
 	def test_37A_only_nrc_no_term_ok(self):
@@ -1520,8 +1549,9 @@ class TestEconomicCalendar(unittest.TestCase):
 			get_economic_evaluation(q.name)
 
 	def test_37F_mrc_valid_term_ok(self):
+		# MRC con plazo válido: línea contractual 12000 distribuida en 12 periodos → total 12000.
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
-		q = self._make_q_custom(self.company_a, lines=[(IT_REC, 1, 1000)], term=12)
+		q = self._make_q_custom(self.company_a, lines=[(IT_REC, 1, 12000)], term=12)
 		self.assertEqual(get_economic_evaluation(q.name)["totals"]["revenue"], 12000.0)
 
 	def test_37G_required_mrc_no_term_errors(self):
@@ -1564,8 +1594,9 @@ class TestEconomicCalendar(unittest.TestCase):
 		self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", "Month", 1)])
 		q = self._make_quotation(
 			self.company_a,
-			sold=[IT_REC],  # MRC 1000/mes x 12 = 12000
+			sold=[IT_REC],  # MRC contractual 12000 (1000/mes x 12 distribuido)
 			term=12,
+			rate=12000,
 			scope_rows=[
 				{
 					"scope_item": SC_MASTER,
@@ -1760,7 +1791,7 @@ class TestEconomicCalendar(unittest.TestCase):
 				("Item", IT_REC, "recurring", "Month", 1),
 			],
 		)
-		q = self._make_q_custom(self.company_a, lines=[(IT_CAPEX, 1, 300000), (IT_REC, 1, 1000)], term=12)
+		q = self._make_q_custom(self.company_a, lines=[(IT_CAPEX, 1, 300000), (IT_REC, 1, 12000)], term=12)
 		d = frappe.get_doc("Quotation", q.name)
 		d.proposal_financing_enabled = 1
 		d.proposal_financed_amount = 100000

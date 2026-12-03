@@ -644,21 +644,30 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		else:
 			occ = [p for p in _occurrence_periods(behavior, step, sc) if p < horizon]
 		ext_amt = flt(ext_rate) * flt(qty or 0)
-		# Sensibilidad de duración (solo recurrentes); one_time (único o distribuido) nunca se reescala.
-		rec_scale = 1.0
-		if behavior == "recurring" and term != base_term and occ:
-			base_occ = len(_occurrence_periods(behavior, step, cint(commitment)))
-			rec_scale = base_occ / len(occ) if occ else 1.0
 		n = len(occ)
 		if is_distributed and n >= 1:
-			# Reparto redondeo-seguro: la suma de las partes == total contractual exacto.
+			# one_time distribuido: reparto redondeo-seguro del total contractual en las n ocurrencias.
 			rev_parts = _split_even(flt(revenue_amt), n)
 			ext_parts = _split_even(ext_amt, n)
 			eff_rev = rev_parts[0]
 			eff_ext = ext_parts[0]
+		elif behavior == "recurring":
+			# Overhaul contractual (ADR-0028): el INGRESO `revenue_amt` es el importe CONTRACTUAL (total) de la
+			# línea. El motor lo DISTRIBUYE (no multiplica): por-periodo FIJO = total ÷ ocurrencias del
+			# compromiso base (p. ej. 9,600 / 12 = 800); la sensibilidad de duración varía solo el nº de
+			# ocurrencias (n), no el por-periodo; en el escenario base (n == base_occ) Σ periodos == total.
+			# El COSTO externo `ext_rate` sigue siendo POR PERIODO (costo del proveedor por ocurrencia): se
+			# REPLICA por ocurrencia (× n = costo contractual), respetando que la periodicidad de compra la
+			# fija su propio `step`/ocurrencias (puede diferir de la de venta).
+			base_occ = len(_occurrence_periods(behavior, step, cint(commitment))) or 1
+			eff_rev = flt(revenue_amt) / base_occ
+			eff_ext = ext_amt
+			rev_parts = [eff_rev] * n
+			ext_parts = [eff_ext] * n
 		else:
-			eff_rev = flt(revenue_amt) * rec_scale
-			eff_ext = ext_amt * rec_scale
+			# one_time único / infrastructure → Mes 0, importe completo.
+			eff_rev = flt(revenue_amt)
+			eff_ext = ext_amt
 			rev_parts = [eff_rev] * n
 			ext_parts = [eff_ext] * n
 		for idx_p, p in enumerate(occ):
