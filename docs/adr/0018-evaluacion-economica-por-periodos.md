@@ -9,6 +9,8 @@ y **fuera de alcance** de este ADR.
 aditivo + Items requeridos + precarga por Company); reutiliza el patrón de reglas por Company de Fase 1 bis.
 **Mecanismo de congelamiento enmendado por [ADR-0022](0022-materializacion-secciones-quotation.md).**
 
+> **⚠️ Enmienda 2026-12-02 (marco NCE/SaaS):** **§3 (Quotation por una ocurrencia/mensualidad) queda SUPERSEDIDO** por [ADR-0028](0028-valor-contractual-completo-quotation-sales-order.md): Quotation y Sales Order representan el **valor contractual completo**; el motor **distribuye** (no multiplica). El **§6 (handoff operativo, diferido)** queda **REACTIVADO** por [ADR-0029](0029-facturacion-recurrente-subscription.md) (Subscription subordinada a la SO). El resto (comportamiento inferido del catálogo, calendario relativo, NRC/MRC/CAPEX) sigue vigente.
+
 > **Enmienda 2026-09-22 (B7/B9):** el comportamiento económico por línea (one_time/recurring/…,
 > intervalo/cuenta) y el calendario relativo siguen vigentes. Cambió el **congelamiento**: el
 > comportamiento se **materializa en Draft** (`proposal_economic_behavior`/`billing_interval`/`count`) e
