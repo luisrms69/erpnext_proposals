@@ -58,8 +58,6 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Customer", "_RIB Customer"):
 			frappe.get_doc(
 				{
@@ -108,7 +106,7 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": group,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": sales,
 						"is_purchase_item": purchase,
@@ -218,7 +216,8 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": cc,
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in sold
+					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+					for c in sold
 				],
 			}
 		)

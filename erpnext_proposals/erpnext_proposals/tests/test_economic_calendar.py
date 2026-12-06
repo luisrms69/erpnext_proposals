@@ -22,7 +22,6 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_company,
 	get_test_cost_center,
 	get_test_item_group,
-	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -69,6 +68,19 @@ IT_REQ_REC = "_EC ReqRec"  # requerido comprable (buying 200), recurring → cos
 IT_INFRA = "_EC Infra"  # vendido en GROUP_INFRA (infrastructure), no comprable
 IT_CAPEX = "_EC CapexBuy"  # CAPEX comprable en GROUP_INFRA (adquisición 100000) → base financiable
 IT_LAB = "_EC Lab"  # vendido sin scope de catálogo (para timeline laboral manual)
+
+# UOM SAT acorde a la naturaleza de cada ítem. La UOM es incidental a las aserciones económicas (el
+# comportamiento lo fija Proposal Settings, no la UOM). Hardware/CAPEX → Pieza; trabajo → Hora; servicios → E48.
+UOM_BY_ITEM = {
+	IT_INFRA: "H87 - Pieza",
+	IT_CAPEX: "H87 - Pieza",
+	IT_LAB: "HUR - Hora",
+}
+
+
+def _uom_for(code):
+	return UOM_BY_ITEM.get(code, "E48 - Servicio")
+
 
 SC_MASTER = "_EC_SC_MASTER"  # scope maestro para filas de alcance manuales
 
@@ -312,7 +324,6 @@ class TestEconomicCalendar(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		get_test_uom("Nos")  # garantiza la UOM HABILITADA (el site de CI/dev puede tenerla deshabilitada)
 		if not frappe.db.exists("Customer", "_EC Customer"):
 			frappe.get_doc(
 				{
@@ -391,7 +402,7 @@ class TestEconomicCalendar(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": group,
-						"stock_uom": "Nos",
+						"stock_uom": _uom_for(code),
 						"is_stock_item": 0,
 						"is_sales_item": sales,
 						"is_purchase_item": purchase,
@@ -403,7 +414,7 @@ class TestEconomicCalendar(unittest.TestCase):
 						"doctype": "Item Price",
 						"item_code": code,
 						"price_list": BPL,
-						"uom": "Nos",
+						"uom": _uom_for(code),
 						"price_list_rate": buy_price,
 					}
 				).insert(ignore_permissions=True)
@@ -543,7 +554,7 @@ class TestEconomicCalendar(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": cc,
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": rate, "uom": "Nos"} for c in sold
+					{"item_code": c, "item_name": c, "qty": 1, "rate": rate, "uom": _uom_for(c)} for c in sold
 				],
 			}
 		)
@@ -584,10 +595,10 @@ class TestEconomicCalendar(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": cc,
 				"items": [
-					{"item_code": it, "item_name": it, "qty": qty, "rate": rate, "uom": "Nos"}
+					{"item_code": it, "item_name": it, "qty": qty, "rate": rate, "uom": _uom_for(it)}
 					for (it, qty, rate) in lines
 				],
-				"required_items": [{"item": it, "qty": 1, "uom": "Nos"} for it in (required or [])],
+				"required_items": [{"item": it, "qty": 1, "uom": _uom_for(it)} for it in (required or [])],
 			}
 		)
 		if term is not None:
@@ -689,7 +700,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		self._set_econ(self.company_a, rules=[("Item", IT_REQ_REC, "recurring", "Month", 1)])
 		q = self._make_quotation(self.company_a, sold=[IT_ONE], term=12)
 		doc = frappe.get_doc("Quotation", q.name)
-		doc.append("required_items", {"item": IT_REQ_REC, "qty": 1, "uom": "Nos"})
+		doc.append("required_items", {"item": IT_REQ_REC, "qty": 1, "uom": _uom_for(IT_REQ_REC)})
 		doc.save(ignore_permissions=True)
 		cal = self._cal(q.name)
 		self.assertEqual(cal["totals"]["external"], 2400.0)  # 200 x 12, sin ingreso del required
@@ -1343,7 +1354,7 @@ class TestEconomicCalendar(unittest.TestCase):
 			],
 		)
 		doc = frappe.get_doc("Quotation", q.name)
-		doc.append("required_items", {"item": IT_REQ_REC, "qty": 1, "uom": "Nos"})
+		doc.append("required_items", {"item": IT_REQ_REC, "qty": 1, "uom": _uom_for(IT_REQ_REC)})
 		doc.save(ignore_permissions=True)
 		return q.name
 

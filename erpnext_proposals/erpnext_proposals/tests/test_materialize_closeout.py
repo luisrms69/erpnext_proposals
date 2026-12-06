@@ -77,8 +77,6 @@ class TestSowMaterialize(unittest.TestCase):
 					"territory": terr,
 				}
 			).insert(ignore_permissions=True)
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		ig = get_test_item_group()
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
@@ -87,7 +85,7 @@ class TestSowMaterialize(unittest.TestCase):
 					"item_code": ITEM,
 					"item_name": ITEM,
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -131,7 +129,9 @@ class TestSowMaterialize(unittest.TestCase):
 				"proposal_title": "B9",
 				"proposal_cost_center": self.cost_center,
 				"selling_price_list": get_test_price_list(),
-				"items": [{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -196,12 +196,18 @@ class TestEconomicFailClosed(unittest.TestCase):
 	def test_external_frozen_missing_raises(self):
 		with self.assertRaises(frappe.exceptions.ValidationError):
 			_external_rate_source(
-				"ITEM", "Nos", None, is_frozen=True, locked=0, frozen_rate=0, frozen_source=""
+				"ITEM", "E48 - Servicio", None, is_frozen=True, locked=0, frozen_rate=0, frozen_source=""
 			)
 
 	def test_external_frozen_materialized_ok(self):
 		rate, source = _external_rate_source(
-			"ITEM", "Nos", None, is_frozen=True, locked=0, frozen_rate=300, frozen_source="buying_item_price"
+			"ITEM",
+			"E48 - Servicio",
+			None,
+			is_frozen=True,
+			locked=0,
+			frozen_rate=300,
+			frozen_source="buying_item_price",
 		)
 		self.assertEqual(rate, 300.0)
 		self.assertEqual(source, "buying_item_price")

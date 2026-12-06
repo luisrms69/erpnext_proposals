@@ -49,7 +49,7 @@ class TestOfficialDocumentProtection(unittest.TestCase):
 					"item_code": "_OFFDOC_ITEM",
 					"item_name": "_OFFDOC_ITEM",
 					"item_group": get_test_item_group(),
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 				}

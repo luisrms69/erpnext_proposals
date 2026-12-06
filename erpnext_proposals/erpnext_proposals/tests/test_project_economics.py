@@ -54,8 +54,6 @@ class TestProjectEconomics(unittest.TestCase):
 			frappe.get_doc(
 				{"doctype": "Customer", "customer_name": CUST, "customer_group": cg, "territory": terr}
 			).insert(ignore_permissions=True)
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
 				{
@@ -63,7 +61,7 @@ class TestProjectEconomics(unittest.TestCase):
 					"item_code": ITEM,
 					"item_name": ITEM,
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 				}
@@ -143,7 +141,7 @@ class TestProjectEconomics(unittest.TestCase):
 						"item_name": ITEM,
 						"qty": q,
 						"rate": r,
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 						"proposal_cost_locked": 1,
 						"proposal_frozen_cost_rate": ext,
 						"proposal_frozen_cost_source": "frozen",

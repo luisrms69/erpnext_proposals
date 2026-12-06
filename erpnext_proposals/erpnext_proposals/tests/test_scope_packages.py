@@ -60,8 +60,6 @@ class TestScopePackages(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Customer", "_Test SP Customer"):
 			frappe.get_doc(
 				{
@@ -105,7 +103,7 @@ class TestScopePackages(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": sales,
 						"is_purchase_item": purchase,
@@ -176,11 +174,14 @@ class TestScopePackages(unittest.TestCase):
 
 	def _make_quotation(self, sold=None, required=None):
 		sold_lines = [
-			{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in (sold or [])
+			{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+			for c in (sold or [])
 		]
 		if not sold_lines:
 			# Ancla vendida rate 0 (no comprable) para que ERPNext calcule totales en propuesta solo-requeridos.
-			sold_lines = [{"item_code": IT_SOLD, "item_name": IT_SOLD, "qty": 1, "rate": 0, "uom": "Nos"}]
+			sold_lines = [
+				{"item_code": IT_SOLD, "item_name": IT_SOLD, "qty": 1, "rate": 0, "uom": "E48 - Servicio"}
+			]
 		doc = frappe.get_doc(
 			{
 				"doctype": "Quotation",
@@ -194,7 +195,7 @@ class TestScopePackages(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cost_center,
 				"items": sold_lines,
-				"required_items": [{"item": c, "qty": 1, "uom": "Nos"} for c in (required or [])],
+				"required_items": [{"item": c, "qty": 1, "uom": "E48 - Servicio"} for c in (required or [])],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)

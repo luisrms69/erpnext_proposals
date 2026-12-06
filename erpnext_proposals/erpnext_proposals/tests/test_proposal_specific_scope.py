@@ -67,8 +67,6 @@ class TestProposalSpecificScope(unittest.TestCase):
 				}
 			).insert(ignore_permissions=True)
 		cls.customer = "_Test SS Customer"
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		ig = get_test_item_group()
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
@@ -77,7 +75,7 @@ class TestProposalSpecificScope(unittest.TestCase):
 					"item_code": ITEM,
 					"item_name": ITEM,
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 				}
@@ -131,7 +129,7 @@ class TestProposalSpecificScope(unittest.TestCase):
 
 	def _draft(self, n_lines=1):
 		items = [
-			{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "Nos"}
+			{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
 			for _ in range(n_lines)
 		]
 		doc = frappe.get_doc(

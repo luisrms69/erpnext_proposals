@@ -56,8 +56,6 @@ class TestRequiredItems(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Customer", "_Test RI Customer"):
 			frappe.get_doc(
 				{
@@ -123,7 +121,7 @@ class TestRequiredItems(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": sales,
 						"is_purchase_item": purchase,
@@ -145,7 +143,7 @@ class TestRequiredItems(unittest.TestCase):
 						"doctype": "Item Price",
 						"item_code": code,
 						"price_list": BPL,
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 						"price_list_rate": 300,
 					}
 				).insert(ignore_permissions=True)
@@ -213,12 +211,15 @@ class TestRequiredItems(unittest.TestCase):
 
 	def _make_quotation(self, sold=None, required=None):
 		sold_lines = [
-			{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in (sold or [])
+			{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+			for c in (sold or [])
 		]
 		if not sold_lines:
 			# Ancla vendida rate 0 (IT_NOPUR, no comprable) para que ERPNext calcule totales cuando la
 			# propuesta es solo de Required Items: net_total=0 y sin costo externo (is_purchase_item=0).
-			sold_lines = [{"item_code": IT_NOPUR, "item_name": IT_NOPUR, "qty": 1, "rate": 0, "uom": "Nos"}]
+			sold_lines = [
+				{"item_code": IT_NOPUR, "item_name": IT_NOPUR, "qty": 1, "rate": 0, "uom": "E48 - Servicio"}
+			]
 		doc = frappe.get_doc(
 			{
 				"doctype": "Quotation",
@@ -232,7 +233,7 @@ class TestRequiredItems(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cost_center,
 				"items": sold_lines,
-				"required_items": [{"item": c, "qty": 1, "uom": "Nos"} for c in (required or [])],
+				"required_items": [{"item": c, "qty": 1, "uom": "E48 - Servicio"} for c in (required or [])],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -329,7 +330,7 @@ class TestRequiredItems(unittest.TestCase):
 
 	def test_10_native_item_price(self):
 		ec = resolve_external_cost(
-			IT_RESALE, uom="Nos", transaction_date=frappe.utils.today(), company=self.company
+			IT_RESALE, uom="E48 - Servicio", transaction_date=frappe.utils.today(), company=self.company
 		)
 		self.assertEqual((ec.amount, ec.source), (300.0, "buying_item_price"))
 		# El costo conserva su trazabilidad de origen (misma moneda base → source == base, fx 1.0).
@@ -399,7 +400,7 @@ class TestRequiredItems(unittest.TestCase):
 					"item_code": code,
 					"item_name": code,
 					"item_group": get_test_item_group(),
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 					"is_sales_item": 0,
 					"is_purchase_item": 1,

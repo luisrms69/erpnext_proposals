@@ -87,8 +87,6 @@ class TestFrozenQuotationIntegrity(unittest.TestCase):
 		cls.customer = "_Test Integrity Customer"
 
 		# UOM
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 
 		# Item
 		ig = get_test_item_group()
@@ -99,7 +97,7 @@ class TestFrozenQuotationIntegrity(unittest.TestCase):
 					"item_code": "_Test Integrity Item",
 					"item_name": "_Test Integrity Item",
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -128,7 +126,7 @@ class TestFrozenQuotationIntegrity(unittest.TestCase):
 						"item_name": "_Test Integrity Item",
 						"qty": 2,
 						"rate": ORIGINAL_RATE,
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 					}
 				],
 			}

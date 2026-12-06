@@ -74,8 +74,6 @@ class TestPhaseLink(unittest.TestCase):
 				}
 			).insert(ignore_permissions=True)
 		cls.customer = "_Test Phase Customer"
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		ig = get_test_item_group()
 		if not frappe.db.exists("Item", ITEM_P):
 			frappe.get_doc(
@@ -84,7 +82,7 @@ class TestPhaseLink(unittest.TestCase):
 					"item_code": ITEM_P,
 					"item_name": ITEM_P,
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 				}
@@ -132,7 +130,15 @@ class TestPhaseLink(unittest.TestCase):
 				"transaction_date": frappe.utils.today(),
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cost_center,
-				"items": [{"item_code": ITEM_P, "item_name": ITEM_P, "qty": 1, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{
+						"item_code": ITEM_P,
+						"item_name": ITEM_P,
+						"qty": 1,
+						"rate": 1000,
+						"uom": "E48 - Servicio",
+					}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)

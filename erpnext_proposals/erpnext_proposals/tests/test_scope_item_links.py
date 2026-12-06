@@ -16,7 +16,11 @@ from erpnext_proposals.erpnext_proposals.utils import scope_item_links as links
 
 def _item(code: str) -> str:
 	grp = get_test_item_group()
-	uom = "Nos" if frappe.db.exists("UOM", "Nos") else frappe.db.get_value("UOM", {}, "name")
+	uom = (
+		"E48 - Servicio"
+		if frappe.db.exists("UOM", "E48 - Servicio")
+		else frappe.db.get_value("UOM", {}, "name")
+	)
 	if not frappe.db.exists("Item", code):
 		frappe.get_doc(
 			{

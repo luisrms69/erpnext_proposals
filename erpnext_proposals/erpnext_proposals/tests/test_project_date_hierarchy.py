@@ -70,8 +70,6 @@ class TestProjectDateHierarchy(unittest.TestCase):
 		terr = frappe.db.get_value("Territory", {}, "name")
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Customer", "_PDH Customer"):
 			frappe.get_doc(
 				{
@@ -104,7 +102,7 @@ class TestProjectDateHierarchy(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": 1,
 						"is_purchase_item": 0,
@@ -179,7 +177,8 @@ class TestProjectDateHierarchy(unittest.TestCase):
 				"proposal_cost_center": self.cc,
 				"proposal_title": "PDH " + frappe.generate_hash(length=4),
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in item_codes
+					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+					for c in item_codes
 				],
 			}
 		)

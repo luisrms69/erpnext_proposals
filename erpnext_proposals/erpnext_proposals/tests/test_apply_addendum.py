@@ -73,8 +73,6 @@ class TestApplyAddendum(unittest.TestCase):
 				frappe.get_doc(
 					{"doctype": "Customer", "customer_name": cust, "customer_group": cg, "territory": terr}
 				).insert(ignore_permissions=True)
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		for code in (ITEM, ITEM_NS):
 			if not frappe.db.exists("Item", code):
 				frappe.get_doc(
@@ -83,7 +81,7 @@ class TestApplyAddendum(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": 1,
 					}
@@ -190,11 +188,11 @@ class TestApplyAddendum(unittest.TestCase):
 				"proposal_cost_center": cc,
 				"proposal_title": "ADD " + frappe.generate_hash(length=4),
 				"items": (
-					[{"item_code": item, "item_name": item, "qty": 1, "rate": rate, "uom": "Nos"}]
+					[{"item_code": item, "item_name": item, "qty": 1, "rate": rate, "uom": "E48 - Servicio"}]
 					if item
 					else []
 				),
-				"required_items": [{"item": c, "qty": 1, "uom": "Nos"} for c in (required or [])],
+				"required_items": [{"item": c, "qty": 1, "uom": "E48 - Servicio"} for c in (required or [])],
 				# Sin Items vendidos, calculate_taxes_and_totals hace early-return y deja los totales en None
 				# → set_total_in_words nativo falla con abs(None). Inicializarlos en 0 (mismos campos que
 				# create_addendum_quotation para la addenda-delta vacía) permite guardar/someter.
