@@ -2,6 +2,28 @@
 
 ## [No liberado]
 
+### Changed — Fuente única de contenido de propuesta y salto de página por sección (ADR-0032) — v0.39.0
+
+Todos los Print Formats obtienen la narrativa de `get_sections_snapshot(doc)` (filas materializadas en
+`proposal_sections`) y **nunca** releen el Proposal Template vivo en render: Preview, PDF borrador y PDF
+oficial usan la misma fuente, y el documento oficial es realmente inmutable.
+
+- Nuevo `page_break_before` (Check, "Salto de página antes") por sección en `Proposal Quotation Section`,
+  materializado desde `Proposal Template Section` y expuesto por `get_sections_snapshot` (default 0 para
+  snapshots legacy).
+- Cambiar el Proposal Template con contenido existente **pide confirmación**: aceptar regenera el contenido
+  desde la plantilla (`regenerate_sections_from_template`, solo Borrador); cancelar revierte el Template y
+  conserva el contenido.
+- La inicialización automática de secciones ocurre solo cuando el Template es nuevo/cambió y la tabla está
+  vacía; un guardado normal **nunca** repuebla → se respeta la eliminación de secciones (incluida la total).
+
+### Fixed — Las pruebas usan UOM del catálogo SAT; la suite deja de depender de `Nos` (v0.39.0)
+
+Las pruebas usan claves SAT válidas y habilitadas (`E48 - Servicio`; `H87 - Pieza`/`HUR - Hora` según la
+naturaleza del ítem en el calendario económico) en lugar de `Nos`, que `facturacion_mexico` deshabilita en
+cada migrate vía su política SAT. Se retira la rehabilitación de `Nos` en `install.before_tests`. Cobertura
+y aserciones preservadas; suite completa 895/895 en el sitio de pruebas.
+
 ### Changed — Plazo contractual como decisión comercial; se elimina el Custom Field `proposal_contract_term_override`
 
 El plazo contractual (`proposal_contract_term_months`, Int preexistente) pasa a tratarse como **decisión
