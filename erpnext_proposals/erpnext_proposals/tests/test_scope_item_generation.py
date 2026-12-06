@@ -46,8 +46,6 @@ class TestScopeItemGeneration(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Customer", "_Test Gen Customer"):
 			frappe.get_doc(
 				{
@@ -70,7 +68,7 @@ class TestScopeItemGeneration(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": 1,
 					}
@@ -130,7 +128,8 @@ class TestScopeItemGeneration(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cost_center,
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in item_codes
+					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+					for c in item_codes
 				],
 			}
 		)
@@ -179,7 +178,8 @@ class TestScopeItemGeneration(unittest.TestCase):
 		q = self._make_quotation([ITEM_G1])
 		doc = frappe.get_doc("Quotation", q.name)
 		doc.append(
-			"items", {"item_code": ITEM_G2, "item_name": ITEM_G2, "qty": 1, "rate": 1000, "uom": "Nos"}
+			"items",
+			{"item_code": ITEM_G2, "item_name": ITEM_G2, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"},
 		)
 		doc.save(ignore_permissions=True)
 		self.assertEqual(self._scopes(q.name), {"_SG1A", "_SG1B", "_SG2A"})

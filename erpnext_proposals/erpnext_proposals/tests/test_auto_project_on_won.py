@@ -18,7 +18,6 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_cost_center,
 	get_test_item_group,
 	get_test_price_list,
-	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -62,7 +61,6 @@ class TestAutoProjectOnWon(unittest.TestCase):
 			frappe.get_doc(
 				{"doctype": "Customer", "customer_name": CUST, "customer_group": cg, "territory": terr}
 			).insert(ignore_permissions=True)
-		get_test_uom("Nos")  # garantiza la UOM HABILITADA (autocontenido; no depende del orden de la suite)
 		for code in (ITEM_OK, ITEM_NOPHASE):
 			if not frappe.db.exists("Item", code):
 				frappe.get_doc(
@@ -71,7 +69,7 @@ class TestAutoProjectOnWon(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": 1,
 						"is_purchase_item": 0,
@@ -91,7 +89,7 @@ class TestAutoProjectOnWon(unittest.TestCase):
 					"item_code": ITEM_BUY,
 					"item_name": ITEM_BUY,
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 					"is_purchase_item": 1,
@@ -219,7 +217,9 @@ class TestAutoProjectOnWon(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": cc,
 				"proposal_title": "AW " + frappe.generate_hash(length=4),
-				"items": [{"item_code": item, "item_name": item, "qty": 1, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{"item_code": item, "item_name": item, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)

@@ -308,7 +308,7 @@ class TestPrintFormatResolution(unittest.TestCase):
 				"proposal_title": "PF Test",
 				"proposal_cost_center": self.cost_center,
 				"selling_price_list": get_test_price_list(),
-				"items": [{"item_code": self.item, "qty": 1, "rate": 5000, "uom": "Nos"}],
+				"items": [{"item_code": self.item, "qty": 1, "rate": 5000, "uom": "E48 - Servicio"}],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -335,7 +335,7 @@ class TestPrintFormatResolution(unittest.TestCase):
 				"proposal_title": "PF Draft Test",
 				"proposal_cost_center": self.cost_center,
 				"selling_price_list": get_test_price_list(),
-				"items": [{"item_code": self.item, "qty": 1, "rate": 5000, "uom": "Nos"}],
+				"items": [{"item_code": self.item, "qty": 1, "rate": 5000, "uom": "E48 - Servicio"}],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -367,8 +367,6 @@ def _ensure_customer():
 
 def _ensure_item():
 	name = "_Test PF Item"
-	if not frappe.db.exists("UOM", "Nos"):
-		frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 	if not frappe.db.exists("Item", name):
 		from erpnext_proposals.erpnext_proposals.tests.company import get_test_item_group
 
@@ -379,7 +377,7 @@ def _ensure_item():
 				"item_code": name,
 				"item_name": name,
 				"item_group": ig,
-				"stock_uom": "Nos",
+				"stock_uom": "E48 - Servicio",
 				"is_stock_item": 0,
 			}
 		).insert(ignore_permissions=True)

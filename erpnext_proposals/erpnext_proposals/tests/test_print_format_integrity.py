@@ -168,9 +168,6 @@ class TestLiveCalculationVariables(unittest.TestCase):
 			).insert(ignore_permissions=True)
 		cls.customer = "_Test Print Integrity Customer"
 
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
-
 		ig = get_test_item_group()
 		if not frappe.db.exists("Item", "_Test Print Integrity Item"):
 			frappe.get_doc(
@@ -179,7 +176,7 @@ class TestLiveCalculationVariables(unittest.TestCase):
 					"item_code": "_Test Print Integrity Item",
 					"item_name": "_Test Print Integrity Item",
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -206,7 +203,7 @@ class TestLiveCalculationVariables(unittest.TestCase):
 						"item_name": "_Test Print Integrity Item",
 						"qty": ORIGINAL_QTY,
 						"rate": ORIGINAL_RATE,
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 					}
 				],
 			}

@@ -68,8 +68,6 @@ class TestVersioningLegacySnapshotConvert(unittest.TestCase):
 					"territory": terr,
 				}
 			).insert(ignore_permissions=True)
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		ig = get_test_item_group()
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
@@ -78,7 +76,7 @@ class TestVersioningLegacySnapshotConvert(unittest.TestCase):
 					"item_code": ITEM,
 					"item_name": ITEM,
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -129,7 +127,9 @@ class TestVersioningLegacySnapshotConvert(unittest.TestCase):
 				"proposal_title": "Legacy",
 				"proposal_cost_center": self.cost_center,
 				"selling_price_list": get_test_price_list(),
-				"items": [{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)

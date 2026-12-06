@@ -112,9 +112,6 @@ class TestScopeCatalogResync(unittest.TestCase):
 			).insert(ignore_permissions=True)
 		cls.customer = "_Test Resync Customer"
 
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
-
 		ig = get_test_item_group()
 		for code in (ITEM_A, ITEM_B):
 			if not frappe.db.exists("Item", code):
@@ -124,7 +121,7 @@ class TestScopeCatalogResync(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": 1,
 					}
@@ -201,7 +198,8 @@ class TestScopeCatalogResync(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cost_center,
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in item_codes
+					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+					for c in item_codes
 				],
 			}
 		)

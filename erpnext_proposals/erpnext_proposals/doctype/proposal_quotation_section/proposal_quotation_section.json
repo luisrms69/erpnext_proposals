@@ -8,6 +8,7 @@
  "field_order": [
   "title",
   "hide_title",
+  "page_break_before",
   "content",
   "sequence",
   "proposal_section",
@@ -27,6 +28,15 @@
    "fieldname": "hide_title",
    "fieldtype": "Check",
    "label": "Ocultar título"
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "description": "Inicia esta sección en una página nueva en el PDF. Se materializa desde el Proposal Template y es editable por propuesta.",
+   "fieldname": "page_break_before",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Salto de página antes"
   },
   {
    "fieldname": "content",

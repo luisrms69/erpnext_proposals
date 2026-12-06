@@ -65,8 +65,6 @@ class TestVersioningInheritFields(unittest.TestCase):
 			).insert(ignore_permissions=True)
 		cls.customer = "_IF Customer"
 
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Item", "_IF Item"):
 			frappe.get_doc(
 				{
@@ -74,7 +72,7 @@ class TestVersioningInheritFields(unittest.TestCase):
 					"item_code": "_IF Item",
 					"item_name": "_IF Item",
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -177,7 +175,15 @@ class TestVersioningInheritFields(unittest.TestCase):
 			"proposal_template": self.template,
 			"proposal_title": "IF Rich",
 			"items": items
-			or [{"item_code": self.item, "item_name": "_IF Item", "qty": 1, "rate": 5000, "uom": "Nos"}],
+			or [
+				{
+					"item_code": self.item,
+					"item_name": "_IF Item",
+					"qty": 1,
+					"rate": 5000,
+					"uom": "E48 - Servicio",
+				}
+			],
 		}
 		if taxes:
 			spec["taxes"] = taxes
@@ -276,7 +282,7 @@ class TestVersioningInheritFields(unittest.TestCase):
 				"item_name": "_IF Item",
 				"qty": 2,
 				"rate": 5000,
-				"uom": "Nos",
+				"uom": "E48 - Servicio",
 				"proposal_specific_scope": "Alcance específico capturado",
 				"proposal_methodology": "<p>Metodología</p>",
 			}

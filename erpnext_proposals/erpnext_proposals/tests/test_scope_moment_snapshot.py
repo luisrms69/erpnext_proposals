@@ -59,8 +59,6 @@ class TestScopeMomentSnapshot(unittest.TestCase):
 				}
 			).insert(ignore_permissions=True)
 		cls.customer = "_Test MOMENT Customer"
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		ig = get_test_item_group()
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
@@ -69,7 +67,7 @@ class TestScopeMomentSnapshot(unittest.TestCase):
 					"item_code": ITEM,
 					"item_name": ITEM,
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 				}
@@ -137,7 +135,9 @@ class TestScopeMomentSnapshot(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cost_center,
 				"proposal_title": "MOM " + frappe.generate_hash(length=4),
-				"items": [{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)

@@ -48,8 +48,6 @@ class TestScopeItemRowIdentity(unittest.TestCase):
 		)
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Customer", "_T1SR Customer"):
 			frappe.get_doc(
 				{
@@ -75,7 +73,7 @@ class TestScopeItemRowIdentity(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": sales,
 						"is_purchase_item": 0,
@@ -163,9 +161,12 @@ class TestScopeItemRowIdentity(unittest.TestCase):
 				"proposal_cost_center": self.cost_center,
 				"proposal_title": "T1SR " + frappe.generate_hash(length=4),
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in sold_rows
+					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+					for c in sold_rows
 				],
-				"required_items": [{"item": c, "qty": 1, "uom": "Nos"} for c in (required_rows or [])],
+				"required_items": [
+					{"item": c, "qty": 1, "uom": "E48 - Servicio"} for c in (required_rows or [])
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -216,7 +217,15 @@ class TestScopeItemRowIdentity(unittest.TestCase):
 				"transaction_date": frappe.utils.today(),
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cost_center,
-				"items": [{"item_code": ITEM_A, "item_name": ITEM_A, "qty": 5, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{
+						"item_code": ITEM_A,
+						"item_name": ITEM_A,
+						"qty": 5,
+						"rate": 1000,
+						"uom": "E48 - Servicio",
+					}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)

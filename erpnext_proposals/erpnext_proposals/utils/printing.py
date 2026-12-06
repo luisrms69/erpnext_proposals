@@ -279,6 +279,7 @@ def get_sections_snapshot(doc) -> dict:
 					"source_section": r.get("proposal_section") or "",
 					"is_executive_summary": int(r.get("is_executive_summary") or 0),
 					"hide_title": int(r.get("hide_title") or 0),
+					"page_break_before": int(r.get("page_break_before") or 0),
 				}
 			)
 		if not sections:
@@ -308,6 +309,10 @@ def get_sections_snapshot(doc) -> dict:
 
 	# sorted() es estable: entradas con igual sequence conservan su orden original.
 	sections = sorted(data, key=lambda e: e["sequence"])
+	# Compatibilidad histórica: el snapshot legacy no tiene `page_break_before`; se expone en 0
+	# (sin salto) para que los Print Formats lo lean de forma uniforme sin consultar el Template vivo.
+	for _s in sections:
+		_s.setdefault("page_break_before", 0)
 	return {"valid": True, "reason": "ok", "sections": sections}
 
 

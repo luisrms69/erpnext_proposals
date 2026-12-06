@@ -17,7 +17,6 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_cost_center,
 	get_test_item_group,
 	get_test_price_list,
-	get_test_uom,
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
@@ -43,7 +42,7 @@ def _item(code, purchase):
 				"item_code": code,
 				"item_name": code,
 				"item_group": get_test_item_group(),
-				"stock_uom": "Nos",
+				"stock_uom": "E48 - Servicio",
 				"is_stock_item": 0,
 				"is_sales_item": 1,
 				"is_purchase_item": 1 if purchase else 0,
@@ -79,7 +78,6 @@ class TestRentabilidadUX(unittest.TestCase):
 		terr = frappe.db.get_value("Territory", {"is_group": 0}, "name") or frappe.db.get_value(
 			"Territory", {}, "name"
 		)
-		get_test_uom("Nos")  # garantiza la UOM HABILITADA (autocontenido; no depende del orden de la suite)
 		if not frappe.db.exists("Customer", "_RUX Customer"):
 			frappe.get_doc(
 				{
@@ -162,9 +160,12 @@ class TestRentabilidadUX(unittest.TestCase):
 				"proposal_cost_center": self.cc,
 				"selling_price_list": self.pl,
 				"items": [
-					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "Nos"} for c in sold
+					{"item_code": c, "item_name": c, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+					for c in sold
 				],
-				"required_items": [{"item": it, "qty": 1, "uom": "Nos"} for it in (required or [])],
+				"required_items": [
+					{"item": it, "qty": 1, "uom": "E48 - Servicio"} for it in (required or [])
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -290,7 +291,7 @@ class TestRentabilidadUX(unittest.TestCase):
 						"item_name": IT_BUY,
 						"qty": 2,
 						"rate": 6000,  # precio unitario CONTRACTUAL (500/periodo x 12)
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 					}
 				],
 			}

@@ -100,9 +100,6 @@ class TestProposalVersioning(unittest.TestCase):
 			).insert(ignore_permissions=True)
 		cls.customer = "_Test Version Customer"
 
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
-
 		ig = get_test_item_group()
 		if not frappe.db.exists("Item", "_Test Version Item"):
 			frappe.get_doc(
@@ -111,7 +108,7 @@ class TestProposalVersioning(unittest.TestCase):
 					"item_code": "_Test Version Item",
 					"item_name": "_Test Version Item",
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -126,7 +123,7 @@ class TestProposalVersioning(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 					}
 				).insert(ignore_permissions=True)
@@ -188,7 +185,7 @@ class TestProposalVersioning(unittest.TestCase):
 						"item_name": f"_Test Version Item{suffix}",
 						"qty": 1,
 						"rate": 5000,
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 					}
 				],
 			}
@@ -226,9 +223,15 @@ class TestProposalVersioning(unittest.TestCase):
 				"proposal_template": self.proposal_template,
 				"proposal_title": "Test Req Proposal",
 				"items": [
-					{"item_code": self.item, "item_name": self.item, "qty": 1, "rate": 5000, "uom": "Nos"}
+					{
+						"item_code": self.item,
+						"item_name": self.item,
+						"qty": 1,
+						"rate": 5000,
+						"uom": "E48 - Servicio",
+					}
 				],
-				"required_items": [{"item": it, "qty": q, "uom": "Nos"} for (it, q) in required],
+				"required_items": [{"item": it, "qty": q, "uom": "E48 - Servicio"} for (it, q) in required],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -259,7 +262,7 @@ class TestProposalVersioning(unittest.TestCase):
 		r = v2.required_items[0]
 		self.assertEqual(r.item, self.req_a)
 		self.assertEqual(r.qty, 3)
-		self.assertEqual(r.uom, "Nos")
+		self.assertEqual(r.uom, "E48 - Servicio")
 		self.assertEqual(r.auto_generated, old.required_items[0].auto_generated, "auto_generated se conserva")
 
 	def test_b3_02_multiple_required_items_preserved(self):
@@ -378,7 +381,7 @@ class TestProposalVersioning(unittest.TestCase):
 					"item_name": "_Test Version Item",
 					"qty": 1,
 					"rate": 5000,
-					"uom": "Nos",
+					"uom": "E48 - Servicio",
 				}
 			],
 		}
@@ -461,7 +464,7 @@ class TestProposalVersioning(unittest.TestCase):
 					"proposal_group": self.v1.proposal_group,
 					"proposal_version": 3,
 					"previous_proposal": self.v1.name,
-					"items": [{"item_code": self.item, "qty": 1, "rate": 1000, "uom": "Nos"}],
+					"items": [{"item_code": self.item, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}],
 					# No flags.from_proposal_versioning
 				}
 			).insert(ignore_permissions=True, ignore_mandatory=True)
@@ -484,7 +487,7 @@ class TestProposalVersioning(unittest.TestCase):
 					"transaction_date": frappe.utils.today(),
 					"proposal_group": self.v1.proposal_group,
 					# no previous_proposal — path 3 (manual)
-					"items": [{"item_code": self.item, "qty": 1, "rate": 1000, "uom": "Nos"}],
+					"items": [{"item_code": self.item, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}],
 				}
 			).insert(ignore_permissions=True, ignore_mandatory=True)
 
@@ -596,7 +599,7 @@ class TestProposalVersioning(unittest.TestCase):
 						"item_name": "_Test Rev Item",
 						"qty": 1,
 						"rate": 10000,
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 					}
 				],
 			}

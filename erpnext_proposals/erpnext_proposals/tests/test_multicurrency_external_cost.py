@@ -57,8 +57,6 @@ def _fx(frm, to, rate):
 
 
 def _item(code, is_purchase=1, lpr=0.0, vr=0.0):
-	if not frappe.db.exists("UOM", "Nos"):
-		frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 	if not frappe.db.exists("Item", code):
 		frappe.get_doc(
 			{
@@ -66,7 +64,7 @@ def _item(code, is_purchase=1, lpr=0.0, vr=0.0):
 				"item_code": code,
 				"item_name": code,
 				"item_group": get_test_item_group(),
-				"stock_uom": "Nos",
+				"stock_uom": "E48 - Servicio",
 				"is_stock_item": 0,
 				"is_purchase_item": is_purchase,
 				"last_purchase_rate": lpr,
@@ -146,7 +144,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		self._set_buying(BUY_MXN)
 		it = _item("_Test MC A")
 		_item_price(it, BUY_MXN, 100)
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source), (100.0, "buying_item_price"))
 		self.assertEqual((ec.source_amount, ec.source_currency, ec.exchange_rate), (100.0, "MXN", 1.0))
 		self.assertEqual(ec.normalized_currency, "MXN")
@@ -156,7 +154,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		self._set_buying(BUY_USD)
 		it = _item("_Test MC B")
 		_item_price(it, BUY_USD, 10)
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source), (180.0, "buying_item_price"))
 		# Trazabilidad del origen: importe original + moneda origen + FX (no queda como "180" pelón).
 		self.assertEqual((ec.source_amount, ec.source_currency, ec.exchange_rate), (10.0, "USD", 18.0))
@@ -174,7 +172,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		self._set_buying(BUY_EUR)
 		it = _item("_Test MC F")
 		_item_price(it, BUY_EUR, 5)  # EUR sin Currency Exchange → irresoluble
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual(ec.source, "sin_tipo_cambio")
 		self.assertIsNone(ec.amount)  # nunca se degrada a 0 ni a tasa 1
 		self.assertEqual((ec.source_amount, ec.source_currency), (5.0, "EUR"))
@@ -186,7 +184,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		_item_price(it, BUY_USD, 10)
 		# Buying Settings apunta a una lista SIN precio para el item → no desempata → ambiguo.
 		self._set_buying(BUY_EUR)
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual(ec.source, "ambiguo_price_list")
 		self.assertIsNone(ec.amount)
 
@@ -196,23 +194,23 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		_item_price(it, BUY_MXN, 100)
 		_item_price(it, BUY_USD, 10)
 		self._set_buying(BUY_MXN)
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source, ec.source_currency), (100.0, "buying_item_price", "MXN"))
 
 	# ── Caso H: fallbacks nativos (moneda base) y sin_costo/no_purchase ─────
 	def test_H_fallback_last_purchase_is_base(self):
 		self._set_buying(BUY_MXN)
 		it = _item("_Test MC H LPR", lpr=250)
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source, ec.source_currency), (250.0, "last_purchase_rate", "MXN"))
 
 	def test_H_sin_costo_and_no_purchase(self):
 		self._set_buying(BUY_MXN)
 		it = _item("_Test MC H NONE")
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source), (0.0, "sin_costo"))
 		nop = _item("_Test MC H NOPUR", is_purchase=0)
-		ec = resolve_external_cost(nop, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(nop, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source), (0.0, "no_purchase"))
 
 	# ── target_currency: consulta del costo en una moneda objetivo (ADR-0024) ───
@@ -227,7 +225,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		# Source USD 10, target USD → USD 10 (rate 1, sin FX). Economics (amount base) intacto en paralelo.
 		it = self._usd_item()
 		ec = resolve_external_cost(
-			it, uom="Nos", transaction_date=DATE, company=self.company, target_currency="USD"
+			it, uom="E48 - Servicio", transaction_date=DATE, company=self.company, target_currency="USD"
 		)
 		self.assertEqual((ec.amount, ec.normalized_currency, ec.exchange_rate), (10.0, "USD", 1.0))
 		self.assertEqual(
@@ -238,7 +236,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		# Source USD 10, target MXN (base), FX 18 → MXN 180 (mismo resultado que economics).
 		it = self._usd_item()
 		ec = resolve_external_cost(
-			it, uom="Nos", transaction_date=DATE, company=self.company, target_currency="MXN"
+			it, uom="E48 - Servicio", transaction_date=DATE, company=self.company, target_currency="MXN"
 		)
 		self.assertEqual((ec.amount, ec.normalized_currency, ec.exchange_rate), (180.0, "MXN", 18.0))
 
@@ -246,7 +244,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		# Source USD 10, target EUR → FX DIRECTO USD→EUR (0.9), NUNCA USD→MXN→EUR. → EUR 9.
 		it = self._usd_item()
 		ec = resolve_external_cost(
-			it, uom="Nos", transaction_date=DATE, company=self.company, target_currency="EUR"
+			it, uom="E48 - Servicio", transaction_date=DATE, company=self.company, target_currency="EUR"
 		)
 		self.assertEqual((ec.amount, ec.normalized_currency, ec.exchange_rate), (9.0, "EUR", 0.9))
 		self.assertEqual((ec.source_amount, ec.source_currency), (10.0, "USD"))
@@ -254,14 +252,14 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 	def test_target_D_without_target_is_base_unchanged(self):
 		# Sin target_currency → comportamiento actual idéntico (normaliza a base MXN).
 		it = self._usd_item()
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.normalized_currency, ec.exchange_rate), (180.0, "MXN", 18.0))
 
 	def test_target_E_missing_fx_is_sin_tipo_cambio(self):
 		# Source USD, target GBP sin Currency Exchange USD→GBP → sin_tipo_cambio (nunca tasa 1).
 		it = self._usd_item()
 		ec = resolve_external_cost(
-			it, uom="Nos", transaction_date=DATE, company=self.company, target_currency="GBP"
+			it, uom="E48 - Servicio", transaction_date=DATE, company=self.company, target_currency="GBP"
 		)
 		self.assertEqual(ec.source, "sin_tipo_cambio")
 		self.assertIsNone(ec.amount)
@@ -274,7 +272,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		self._set_buying(BUY_MXN)
 		it = _item("_Test MC ZERO")
 		_item_price(it, BUY_MXN, 0)
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source), (0.0, "buying_item_price"))
 		self.assertEqual((ec.source_amount, ec.source_currency, ec.normalized_currency), (0.0, "MXN", "MXN"))
 		self.assertEqual(ec.exchange_rate, 1.0)
@@ -283,7 +281,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		# Sin Item Price y sin otras fuentes → sigue terminando en sin_costo (fallbacks intactos).
 		self._set_buying(BUY_MXN)
 		it = _item("_Test MC NO PRICE")
-		ec = resolve_external_cost(it, uom="Nos", transaction_date=DATE, company=self.company)
+		ec = resolve_external_cost(it, uom="E48 - Servicio", transaction_date=DATE, company=self.company)
 		self.assertEqual((ec.amount, ec.source), (0.0, "sin_costo"))
 
 	def test_zero_rate_with_target_currency_stays_zero_no_fx(self):
@@ -293,7 +291,7 @@ class TestMulticurrencyExternalCost(unittest.TestCase):
 		it = _item("_Test MC ZERO USD")
 		_item_price(it, BUY_USD, 0)
 		ec = resolve_external_cost(
-			it, uom="Nos", transaction_date=DATE, company=self.company, target_currency="EUR"
+			it, uom="E48 - Servicio", transaction_date=DATE, company=self.company, target_currency="EUR"
 		)
 		self.assertEqual((ec.amount, ec.source), (0.0, "buying_item_price"))
 		self.assertEqual((ec.source_amount, ec.source_currency, ec.normalized_currency), (0.0, "USD", "EUR"))

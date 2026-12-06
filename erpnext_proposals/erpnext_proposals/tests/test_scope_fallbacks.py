@@ -55,8 +55,6 @@ class TestScopeFallbacks(unittest.TestCase):
 		terr = frappe.db.get_value("Territory", {}, "name")
 		if not cg:
 			raise unittest.SkipTest("No Customer Group on test site.")
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Customer", "_FB Customer"):
 			frappe.get_doc(
 				{
@@ -93,7 +91,7 @@ class TestScopeFallbacks(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": sales,
 						"is_purchase_item": purchase,
@@ -178,7 +176,7 @@ class TestScopeFallbacks(unittest.TestCase):
 				"proposal_cost_center": self.cc,
 				"proposal_title": "FB " + frappe.generate_hash(length=4),
 				"items": item_rows,
-				"required_items": [{"item": c, "qty": 1, "uom": "Nos"} for c in (required or [])],
+				"required_items": [{"item": c, "qty": 1, "uom": "E48 - Servicio"} for c in (required or [])],
 			}
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
@@ -206,7 +204,15 @@ class TestScopeFallbacks(unittest.TestCase):
 		# Un Item vendido sin Scope propio NO genera QSI; su entrega es la Task operativa "Entregar — <item>"
 		# del padre-Item en el Project.
 		q = self._quotation(
-			[{"item_code": IT_SIMPLE, "item_name": IT_SIMPLE, "qty": 1, "rate": 1000, "uom": "Nos"}]
+			[
+				{
+					"item_code": IT_SIMPLE,
+					"item_name": IT_SIMPLE,
+					"qty": 1,
+					"rate": 1000,
+					"uom": "E48 - Servicio",
+				}
+			]
 		)
 		self.assertEqual(self._scope_rows(q), [], "sin scope propio no se genera QSI")
 		proj = self._win_project(q)
@@ -216,7 +222,15 @@ class TestScopeFallbacks(unittest.TestCase):
 
 	def test_02_sold_with_scope_only_own(self):
 		q = self._quotation(
-			[{"item_code": IT_SVC_SCOPED, "item_name": IT_SVC_SCOPED, "qty": 1, "rate": 1000, "uom": "Nos"}]
+			[
+				{
+					"item_code": IT_SVC_SCOPED,
+					"item_name": IT_SVC_SCOPED,
+					"qty": 1,
+					"rate": 1000,
+					"uom": "E48 - Servicio",
+				}
+			]
 		)
 		codes = [r[2] for r in self._scope_rows(q)]
 		self.assertEqual(codes, [OWN_SCOPE], "solo el scope propio N:M")
@@ -227,7 +241,13 @@ class TestScopeFallbacks(unittest.TestCase):
 		with change_settings("Selling Settings", {"allow_multiple_items": 1}):
 			q = self._quotation(
 				[
-					{"item_code": IT_SIMPLE, "item_name": IT_SIMPLE, "qty": 1, "rate": 1000, "uom": "Nos"}
+					{
+						"item_code": IT_SIMPLE,
+						"item_name": IT_SIMPLE,
+						"qty": 1,
+						"rate": 1000,
+						"uom": "E48 - Servicio",
+					}
 					for _ in range(3)
 				]
 			)
@@ -240,7 +260,9 @@ class TestScopeFallbacks(unittest.TestCase):
 	def test_04_purchasable_sold_generates_operative_not_purchase(self):
 		# Criterio de aceptación v0.36.0 (licencia Microsoft): un Item COMPRABLE vendido sin Scope propio
 		# genera SOLO su Task operativa "Entregar — <item>", NO una Task de compra. No hay QSI de compra.
-		q = self._quotation([{"item_code": IT_HW, "item_name": IT_HW, "qty": 2, "rate": 1000, "uom": "Nos"}])
+		q = self._quotation(
+			[{"item_code": IT_HW, "item_name": IT_HW, "qty": 2, "rate": 1000, "uom": "E48 - Servicio"}]
+		)
 		self.assertEqual(
 			self._scope_rows(q), [], "comprable sin scope propio: 0 QSI (sin fallback de compra)"
 		)
@@ -253,7 +275,15 @@ class TestScopeFallbacks(unittest.TestCase):
 		# Un Item requerido comprable SIN Scope propio no genera QSI ni Task (los insumos requeridos no crean
 		# padre ni Task operativa; solo materializan su propio Scope si lo tienen).
 		q = self._quotation(
-			[{"item_code": IT_SVC_SCOPED, "item_name": IT_SVC_SCOPED, "qty": 1, "rate": 1000, "uom": "Nos"}],
+			[
+				{
+					"item_code": IT_SVC_SCOPED,
+					"item_name": IT_SVC_SCOPED,
+					"qty": 1,
+					"rate": 1000,
+					"uom": "E48 - Servicio",
+				}
+			],
 			required=[IT_REQ_BUY],
 		)
 		req = [r for r in self._scope_rows(q) if r[0] == "required"]
@@ -265,13 +295,17 @@ class TestScopeFallbacks(unittest.TestCase):
 	def test_06_purchasable_zero_labor_external(self):
 		# Un comprable sin Scope propio ni precio de compra no aporta costo: labor 0 (sin horas de scope) y
 		# external 0 (sin buying price). La compra se gestiona en Buying nativo, fuera de la propuesta.
-		q = self._quotation([{"item_code": IT_HW, "item_name": IT_HW, "qty": 2, "rate": 1000, "uom": "Nos"}])
+		q = self._quotation(
+			[{"item_code": IT_HW, "item_name": IT_HW, "qty": 2, "rate": 1000, "uom": "E48 - Servicio"}]
+		)
 		ev = get_economic_evaluation(q.name)
 		self.assertEqual(ev["totals"]["labor"], 0.0)
 		self.assertEqual(ev["totals"]["external"], 0.0)
 
 	def test_07_idempotent_retry_no_duplicate(self):
-		q = self._quotation([{"item_code": IT_HW, "item_name": IT_HW, "qty": 2, "rate": 1000, "uom": "Nos"}])
+		q = self._quotation(
+			[{"item_code": IT_HW, "item_name": IT_HW, "qty": 2, "rate": 1000, "uom": "E48 - Servicio"}]
+		)
 		proj = self._win_project(q)
 		n1 = len(self._subjects(proj))
 		create_project_from_quotation(q.name)  # reintento
@@ -280,7 +314,9 @@ class TestScopeFallbacks(unittest.TestCase):
 	def test_08_purchasable_no_config_still_generates(self):
 		# Sin ninguna configuración de abastecimiento (ya no existe): un Item comprable vendido sin Scope
 		# llega a Ganada y genera su programa (Task operativa), sin bloqueo `sin_compra` (eliminado).
-		q = self._quotation([{"item_code": IT_HW, "item_name": IT_HW, "qty": 1, "rate": 1000, "uom": "Nos"}])
+		q = self._quotation(
+			[{"item_code": IT_HW, "item_name": IT_HW, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}]
+		)
 		proj = self._win_project(q)
 		self.assertTrue(any(s.startswith("Entregar — ") for s in self._subjects(proj)))
 
@@ -288,7 +324,15 @@ class TestScopeFallbacks(unittest.TestCase):
 		# Punto 6: la Task operativa hereda Project.expected_start_date como fecha de INICIO y NO recibe
 		# fecha de fin (el PMO la define al planear). La fecha del Project no cambia de origen (ancla).
 		q = self._quotation(
-			[{"item_code": IT_SIMPLE, "item_name": IT_SIMPLE, "qty": 1, "rate": 1000, "uom": "Nos"}]
+			[
+				{
+					"item_code": IT_SIMPLE,
+					"item_name": IT_SIMPLE,
+					"qty": 1,
+					"rate": 1000,
+					"uom": "E48 - Servicio",
+				}
+			]
 		)
 		proj = self._win_project(q)
 		pstart = frappe.db.get_value("Project", proj, "expected_start_date")
@@ -311,7 +355,15 @@ class TestScopeFallbacks(unittest.TestCase):
 	def test_10_create_returns_project_name(self):
 		# Punto 3: el retorno de create_project_from_quotation incluye el nombre descriptivo del Project.
 		q = self._quotation(
-			[{"item_code": IT_SIMPLE, "item_name": IT_SIMPLE, "qty": 1, "rate": 1000, "uom": "Nos"}]
+			[
+				{
+					"item_code": IT_SIMPLE,
+					"item_name": IT_SIMPLE,
+					"qty": 1,
+					"rate": 1000,
+					"uom": "E48 - Servicio",
+				}
+			]
 		)
 		q.reload()
 		q.flags.ignore_mandatory = True

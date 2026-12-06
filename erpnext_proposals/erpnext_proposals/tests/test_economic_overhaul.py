@@ -65,7 +65,6 @@ class TestEconomicOverhaul(unittest.TestCase):
 		if not cls.company:
 			raise unittest.SkipTest("No Company on test site.")
 		get_test_uom(UOM)
-		get_test_uom("Nos")
 		cls._fy = ensure_current_fiscal_year()
 		cls.cc = get_test_cost_center(cls.company)
 		cls.pl = get_test_price_list()

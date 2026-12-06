@@ -897,6 +897,29 @@ def add_missing_scope_items_from_items(quotation_name: str) -> dict:
 	return {"added": added, "total": len(doc.quotation_scope_items)}
 
 
+@frappe.whitelist()
+def regenerate_sections_from_template(quotation: str) -> dict:
+	"""Regeneración EXPLÍCITA del contenido narrativo desde el Proposal Template vigente.
+
+	Es la acción que respalda la confirmación de la UI al CAMBIAR el Proposal Template: REEMPLAZA por
+	completo ``proposal_sections`` con la composición del Template (título/contenido/hide_title/
+	``page_break_before``/orden). Las ediciones o eliminaciones previas se descartan a propósito (el
+	usuario confirmó la sustitución). Solo en Borrador; no toca economía ni alcance. Si el usuario CANCELA
+	la confirmación, la UI revierte el Template y este endpoint no se invoca (contenido intacto)."""
+	doc = frappe.get_doc("Quotation", quotation)
+	doc.check_permission("write")
+	if doc.docstatus != 0 or doc.get("workflow_state") != "Borrador" or not doc.get("proposal_template"):
+		frappe.throw(
+			_(
+				"La regeneración de contenido solo está disponible en una propuesta en Borrador con un "
+				"template asignado."
+			)
+		)
+	_materialize_proposal_sections(doc, force=True)
+	doc.save()
+	return {"sections": len(doc.get("proposal_sections") or [])}
+
+
 # Sequence-frontera (LANDMARK fijo) del bloque sintético de Items/Inversión en el Print Format comercial:
 # las secciones con `sequence < 500` se imprimen ANTES de ese bloque; las de `sequence >= 500`, DESPUÉS.
 _ITEMS_BLOCK_BOUNDARY = 500
@@ -977,18 +1000,28 @@ def _materialize_proposal_sections(doc, force: bool = False) -> None:
 	Proposal Template Section + Proposal Section a filas propias de la Quotation. Desde ese momento las
 	filas son datos de la Quotation; cambios posteriores en los maestros NO se propagan.
 
-	- Sin ``force``: solo materializa si la tabla está VACÍA (generación inicial en Borrador). Si ya hay
-	  filas, se conservan literalmente — un guardado normal no reconstruye ni consulta maestros.
-	- ``force=True`` (reaplicación explícita vía resync): REEMPLAZA por completo las filas actuales con la
-	  composición vigente del Template. Sin merge, diff ni preservación selectiva.
+	- ``force=True`` (regeneración explícita del usuario, vía confirmación al cambiar Template o acción
+	  manual): REEMPLAZA por completo las filas actuales con la composición vigente del Template. Sin
+	  merge, diff ni preservación selectiva.
+	- Sin ``force``: SOLO inicialización automática cuando NO hay contenido que perder — es decir, cuando
+	  el Template se asigna por primera vez (documento nuevo o cambio de Template) y la tabla está VACÍA.
+	  Un guardado normal (sin cambio de Template) NUNCA reconstruye: así se respeta la eliminación
+	  deliberada de secciones (incluida la eliminación TOTAL) — el contenido no se regenera al guardar.
 
 	No escribe ``proposal_sections_snapshot``: el flujo nuevo no usa el snapshot JSON.
 	"""
 	if not getattr(doc, "proposal_template", None):
 		return
-	if not force and (doc.get("proposal_sections") or []):
-		return  # ya materializado y sin force → conservar literalmente
-	doc.set("proposal_sections", _build_proposal_section_rows(doc))
+	if force:
+		doc.set("proposal_sections", _build_proposal_section_rows(doc))
+		return
+	# Inicialización automática: solo si el Template es nuevo/cambió Y no hay contenido existente que
+	# perder. Si hay contenido y el Template cambió, la regeneración es EXPLÍCITA (confirmación en la UI →
+	# `regenerate_sections_from_template`, force=True); un guardado normal jamás repuebla.
+	existing = doc.get("proposal_sections") or []
+	template_is_new = bool(doc.is_new()) or doc.has_value_changed("proposal_template")
+	if template_is_new and not existing:
+		doc.set("proposal_sections", _build_proposal_section_rows(doc))
 
 
 def _build_proposal_section_rows(doc) -> list:
@@ -1036,6 +1069,7 @@ def _build_proposal_section_rows(doc) -> list:
 					"title": row.custom_title or ps.title or ps.section_name,
 					"content": content,
 					"hide_title": int(row.hide_title or 0),
+					"page_break_before": int(row.get("page_break_before") or 0),
 					"is_executive_summary": int(ps.is_executive_summary or 0),
 				}
 			)

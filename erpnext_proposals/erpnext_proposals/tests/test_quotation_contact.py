@@ -85,8 +85,6 @@ class TestQuotationContact(unittest.TestCase):
 		cls.price_list = get_test_price_list()
 		_ensure_group_masters()
 
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
 				{
@@ -94,7 +92,7 @@ class TestQuotationContact(unittest.TestCase):
 					"item_code": ITEM,
 					"item_name": ITEM,
 					"item_group": cls.item_group,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -192,7 +190,9 @@ class TestQuotationContact(unittest.TestCase):
 				"proposal_template": self.template,
 				"proposal_group": f"CT-{frappe.generate_hash(length=8)}",
 				"contact_person": contact_person,
-				"items": [{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True)

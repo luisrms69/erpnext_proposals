@@ -56,7 +56,7 @@ class TestNativeButtonGuards(unittest.TestCase):
 					"item_code": "_Test Guard Item",
 					"item_name": "_Test Guard Item",
 					"item_group": ig,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -105,7 +105,7 @@ class TestNativeButtonGuards(unittest.TestCase):
 						"item_name": "_Test Guard Item",
 						"qty": 1,
 						"rate": 1000,
-						"uom": "Nos",
+						"uom": "E48 - Servicio",
 					}
 				],
 			}

@@ -46,11 +46,6 @@ class TestScopeItem(unittest.TestCase):
 	def test_create_with_erpnext_item(self):
 		item_code = "_TEST-SCOPE-REF-ITEM"
 
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
-			frappe.db.commit()
-			frappe.clear_cache()
-
 		if not frappe.db.exists("Item Group", "All Item Groups"):
 			frappe.get_doc(
 				{
@@ -81,7 +76,7 @@ class TestScopeItem(unittest.TestCase):
 					"item_code": item_code,
 					"item_name": "_Test Item Scope Ref",
 					"item_group": item_group,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_sales_item": 1,
 					"is_stock_item": 0,
 				}

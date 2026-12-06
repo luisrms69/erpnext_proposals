@@ -63,7 +63,7 @@ def _fp(doc) -> str:
 def _sold(**over):
 	base = {
 		"item_code": ITEM,
-		"uom": "Nos",
+		"uom": "E48 - Servicio",
 		"qty": 1,
 		"rate": 1000,
 		"net_amount": 1000,
@@ -99,7 +99,7 @@ def _req(**over):
 	base = {
 		"item": REQ,
 		"qty": 1,
-		"uom": "Nos",
+		"uom": "E48 - Servicio",
 		"frozen_cost_rate": 100,
 		"economic_behavior": "one_time",
 		"billing_interval": "",
@@ -297,8 +297,6 @@ class TestFingerprintIntegration(unittest.TestCase):
 			frappe.get_doc(
 				{"doctype": "Customer", "customer_name": CUST, "customer_group": cg, "territory": terr}
 			).insert(ignore_permissions=True)
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
 		for code in (ITEM, REQ):
 			if not frappe.db.exists("Item", code):
 				frappe.get_doc(
@@ -307,7 +305,7 @@ class TestFingerprintIntegration(unittest.TestCase):
 						"item_code": code,
 						"item_name": code,
 						"item_group": ig,
-						"stock_uom": "Nos",
+						"stock_uom": "E48 - Servicio",
 						"is_stock_item": 0,
 						"is_sales_item": 1,
 					}
@@ -366,8 +364,12 @@ class TestFingerprintIntegration(unittest.TestCase):
 				"proposal_template": TEMPLATE,
 				"proposal_cost_center": self.cc,
 				"proposal_title": "FP " + frappe.generate_hash(length=4),
-				"items": [{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": rate, "uom": "Nos"}],
-				"required_items": [{"item": it, "qty": q, "uom": "Nos"} for (it, q) in (required or [])],
+				"items": [
+					{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": rate, "uom": "E48 - Servicio"}
+				],
+				"required_items": [
+					{"item": it, "qty": q, "uom": "E48 - Servicio"} for (it, q) in (required or [])
+				],
 			}
 		)
 		if addendum:

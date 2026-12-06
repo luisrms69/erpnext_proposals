@@ -215,9 +215,6 @@ class TestQuotationFiscalTaxes(unittest.TestCase):
 		cls.price_list = get_test_price_list()
 		_ensure_group_masters()
 
-		if not frappe.db.exists("UOM", "Nos"):
-			frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True)
-
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
 				{
@@ -225,7 +222,7 @@ class TestQuotationFiscalTaxes(unittest.TestCase):
 					"item_code": ITEM,
 					"item_name": ITEM,
 					"item_group": cls.item_group,
-					"stock_uom": "Nos",
+					"stock_uom": "E48 - Servicio",
 					"is_stock_item": 0,
 				}
 			).insert(ignore_permissions=True)
@@ -359,7 +356,9 @@ class TestQuotationFiscalTaxes(unittest.TestCase):
 				"proposal_template": self.template,
 				"proposal_group": f"FISCAL-{frappe.generate_hash(length=8)}",
 				"taxes_and_charges": taxes_and_charges,
-				"items": [{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "Nos"}],
+				"items": [
+					{"item_code": ITEM, "item_name": ITEM, "qty": 1, "rate": 1000, "uom": "E48 - Servicio"}
+				],
 			}
 		)
 		doc.insert(ignore_permissions=True)
@@ -422,7 +421,13 @@ class TestQuotationFiscalTaxes(unittest.TestCase):
 				"cost_center": self.cost_center,
 				"posting_date": frappe.utils.today(),
 				"items": [
-					{"item_code": ITEM, "qty": 1, "rate": 1000, "uom": "Nos", "cost_center": self.cost_center}
+					{
+						"item_code": ITEM,
+						"qty": 1,
+						"rate": 1000,
+						"uom": "E48 - Servicio",
+						"cost_center": self.cost_center,
+					}
 				],
 			}
 		)

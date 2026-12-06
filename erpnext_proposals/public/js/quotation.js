@@ -300,10 +300,67 @@ frappe.ui.form.on("Quotation", {
 		autofill_proposal_group_from_crm_deal(frm);
 	},
 
-	// Al cambiar el Proposal Template, recalcular las opciones del selector de Sections opcionales.
+	// Al cambiar el Proposal Template: recalcular opciones de Sections opcionales y, si ya hay contenido
+	// materializado, CONFIRMAR antes de sustituirlo (criterio de arquitectura: el cambio de Template NO
+	// pierde silenciosamente las ediciones). Confirmar → regenerar desde la plantilla; cancelar → revertir
+	// el Template anterior y conservar el contenido.
 	proposal_template(frm) {
 		refresh_optional_sections(frm);
 		proposal_capture_notice(frm);
+
+		// Reversión en curso (evita re-disparar el handler al restaurar el valor previo).
+		if (frm.__reverting_template) {
+			frm.__reverting_template = false;
+			frm.__prev_template = frm.doc.proposal_template;
+			return;
+		}
+
+		const prev = frm.__prev_template;
+		const now = frm.doc.proposal_template;
+		const has_content = (frm.doc.proposal_sections || []).length > 0;
+
+		// Inicialización silenciosa: documento nuevo, sin template previo, mismo valor, o sin contenido que
+		// perder. El servidor materializa al guardar; no se pide confirmación.
+		if (frm.is_new() || !prev || prev === now || !has_content) {
+			frm.__prev_template = now;
+			return;
+		}
+
+		// Cambio de Template con contenido existente → confirmación de sustitución.
+		frappe.confirm(
+			__(
+				"Cambiar el Proposal Template reemplazará por completo el contenido actual de la pestaña 'Contenido de propuesta' por el de la nueva plantilla. Se perderán las ediciones y eliminaciones de secciones hechas en este documento. ¿Continuar?"
+			),
+			() => {
+				// Confirmar: persistir el nuevo Template y regenerar el contenido desde la plantilla.
+				frm.save().then(() => {
+					frappe
+						.call({
+							method: "erpnext_proposals.erpnext_proposals.utils.quotation.regenerate_sections_from_template",
+							args: { quotation: frm.doc.name },
+							freeze: true,
+							freeze_message: __("Regenerando contenido desde la plantilla…"),
+						})
+						.then(() => {
+							frm.__prev_template = frm.doc.proposal_template;
+							frm.reload_doc();
+							frappe.show_alert({
+								message: __("Contenido regenerado desde la plantilla."),
+								indicator: "green",
+							});
+						});
+				});
+			},
+			() => {
+				// Cancelar: revertir el Template anterior y conservar el contenido tal cual.
+				frm.__reverting_template = true;
+				frm.set_value("proposal_template", prev);
+				frappe.show_alert({
+					message: __("Cambio de plantilla cancelado; se conservó el contenido."),
+					indicator: "orange",
+				});
+			}
+		);
 	},
 
 	// Asistencia de captura (A): actualizar el aviso al completar cada obligatorio de propuesta.
@@ -339,6 +396,9 @@ frappe.ui.form.on("Quotation", {
 
 		// Fase 2B: refrescar la UX de financiamiento CAPEX (disclosure de la sección según haya CAPEX).
 		refresh_financing_ui(frm);
+
+		// Rastrear el Template vigente para detectar cambios y permitir revertir (confirmación de cambio).
+		frm.__prev_template = frm.doc.proposal_template;
 
 		// Pestaña "Vista previa": render inicial desde las filas materializadas.
 		render_proposal_preview(frm);
