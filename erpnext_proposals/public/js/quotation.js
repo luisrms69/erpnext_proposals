@@ -329,9 +329,7 @@ frappe.ui.form.on("Quotation", {
 		// Cambio de Template con contenido existente → confirmación de sustitución.
 		frappe.confirm(
 			__(
-				"Cambiar el Proposal Template reemplazará por completo el contenido actual de la pestaña " +
-					"'Contenido de propuesta' por el de la nueva plantilla. Se perderán las ediciones y " +
-					"eliminaciones de secciones hechas en este documento. ¿Continuar?"
+				"Cambiar el Proposal Template reemplazará por completo el contenido actual de la pestaña 'Contenido de propuesta' por el de la nueva plantilla. Se perderán las ediciones y eliminaciones de secciones hechas en este documento. ¿Continuar?"
 			),
 			() => {
 				// Confirmar: persistir el nuevo Template y regenerar el contenido desde la plantilla.
