@@ -1,58 +1,60 @@
 # CONTINUITY.md — erpnext_proposals
 
 **Fecha:** 2026-12-06
-**Rama activa:** `feat/content-presentation-unification` (base `upstream/version-16` = v0.38.0 → objetivo **v0.39.0**, MINOR)
-**Tarea actual:** Paquete v0.39.0 — fuente única de contenido de propuesta y separación de presentación
-(ADR-0032): `get_sections_snapshot` como resolutor canónico, `page_break_before` por sección, confirmación
-al cambiar el Proposal Template; y corrección de las UOM de las pruebas al catálogo SAT (la suite deja de
-depender de `Nos`).
+**Rama activa:** `feat/selective-catalog-resync` (base `upstream/version-16` = v0.39.0 → objetivo **v0.40.0**, MINOR)
+**Tarea actual:** Fase 1 — Sincronización SELECTIVA desde catálogo (ADR-0034): el usuario elige por casilla
+qué dimensiones del catálogo reaplicar (alcance / tarifas / condiciones económicas / costos), preservando lo
+no seleccionado; **costos desmarcado por defecto**. Corrección del mensaje de confirmación. Habilita (Fase 2,
+acti_customs) el ajuste de costo por proveedor alternativo sin Custom Fields.
 
 ---
 
 ## Recuperación rápida
 
-`get_sections_snapshot(doc)` es la **fuente única** del contenido narrativo: todos los Print Formats leen
-las **filas materializadas** (`proposal_sections`) y **nunca** releen el Proposal Template vivo en render →
-Preview, PDF borrador y PDF oficial coinciden; las ediciones y eliminaciones del usuario se respetan; el PDF
-oficial es realmente inmutable. Se añade `page_break_before` por sección (materializado desde el Template y
-expuesto por el snapshot). Cambiar el Template con contenido existente **confirma** (aceptar regenera vía
-`regenerate_sections_from_template`; cancelar revierte y conserva); un guardado normal nunca repuebla.
+`resync_scope_from_catalog(quotation_name, dimensions=None)` reaplica el catálogo **por dimensión**:
+`scope` (filas de alcance + contenido editorial de Items), `rates` (tarifas), `costs`
+(`proposal_frozen_cost_*`) y `behavior` (condiciones económicas). Las dimensiones no seleccionadas se
+**preservan** con el mismo mecanismo idempotente del guardado normal. `costs` viene **OFF** por defecto: un
+resync nunca sobrescribe costos materializados salvo decisión explícita (= resetear al catálogo).
+`_materialize_economics(doc, *, rates, costs, behavior)` enruta cada bandera al `force` de su
+sub-materializador; sin banderas cae a `force` → el `validate` sigue preservando todo (retrocompatible).
 
-En paralelo, las pruebas usan **UOM del catálogo SAT** (`E48 - Servicio`; `H87 - Pieza`/`HUR - Hora` por
-naturaleza del ítem en el calendario económico) en lugar de `Nos`, que `facturacion_mexico` deshabilita en
-cada migrate; `install.before_tests` deja de rehabilitar `Nos`.
+El diálogo de la UI (`quotation.js`) reemplaza el aviso fijo por **una casilla por dimensión** (costos
+desmarcada) con texto veraz; se elimina la afirmación falsa de que «tarifas y costos se conservan».
+Inmutabilidad intacta: resync solo en Borrador; ninguna ruta automática sobrescribe costos (verificado +
+pruebas).
 
 ## Estado actual
 
-### Hecho (en dev)
-- `feat(propuestas)` (`8b704bd`) — fuente única de contenido + `page_break_before` + confirmación de cambio
-  de Template + `regenerate_sections_from_template` + inicialización acotada de secciones (ADR-0032).
-- `test(uom)` (`032a747`) — 47 archivos de prueba migrados a UOM SAT; remoción de siembra de `Nos` y de
-  `get_test_uom("Nos")`; `install.before_tests` ya no rehabilita `Nos`.
-- `docs` — ADR-0032; CHANGELOG v0.39.0; este CONTINUITY.
-- **Suite completa 895/895 OK** en el sitio de pruebas reinicializado + migrado; ruff check/format limpio;
-  `mkdocs build --strict` OK; gate de datos de cliente OK.
-- **Validación GUI (usuario)** de C1–C4 satisfactoria (incluida la reconciliación de metadata de
-  `page_break_before` en un sitio de desarrollo tras `migrate`).
-- Bump `0.38.0 → 0.39.0` (MINOR) ya en `8b704bd`.
+### Hecho (en dev, rama `feat/selective-catalog-resync`)
+- `quotation.py` — `_materialize_economics` por dimensión; `resync_scope_from_catalog(dimensions=None)` +
+  `_resolve_resync_dimensions` + `_RESYNC_DIMENSION_DEFAULTS` (costs OFF); bloque de alcance gateado por `scope`.
+- `quotation.js` — diálogo selectivo (4 casillas, costos OFF) y corrección del mensaje; envía `dimensions`.
+- `docs/adr/0034-sincronizacion-selectiva-catalogo.md` — enmienda resync de ADR-0022, reconcilia ADR-0003.
+- `test_scope_catalog_resync.py` — `test_30`–`test_35`: preserva costos por defecto; `costs=1` refresca;
+  `scope=0` preserva filas; guard de "al menos una dimensión"; parsing de `dimensions`; guardado normal preserva.
+- CHANGELOG v0.40.0; este CONTINUITY. Bump `0.39.0 → 0.40.0` (MINOR).
 
 ### Pendiente inmediato
-1. `/ship pr` → push + PR a `version-16` (v0.39.0) — autorizado.
-2. **CI** valida (Semgrep corre en CI; no disponible localmente).
-3. **El merge lo hace el usuario** tras CI verde (nunca Claude).
-4. Tras merge: `/sync-check` + `/ship release` (tag/Release v0.39.0) + limpieza de rama.
+1. Linters (ruff check/format + prettier) y `migrate` del sitio de pruebas + **suite completa**.
+2. `/doc-review` + `mkdocs build --strict` antes del PR.
+3. `/ship pr` → push + PR a `version-16` (v0.40.0) — **cuando el usuario lo autorice**.
+4. **El merge lo hace el usuario** tras CI verde.
+5. Tras merge: `/sync-check` + `/ship release` (tag/Release v0.40.0).
+6. **Fase 2 (acti_customs) — NO iniciar aún** (por instrucción): check+% por licencia, default % en
+   acti_customs, asignación del costo ajustado a `proposal_frozen_cost_*` reutilizando el mecanismo existente.
 
 ## Decisiones vigentes
-- **Fuente única de contenido** (`get_sections_snapshot`): ningún PF relee el Template vivo; el PF solo
-  controla presentación; inmutabilidad histórica preservada (ADR-0011/0032).
-- El Print Format privado del cliente (`print_format/licenciamiento_microsoft/`) queda **untracked**: no se
-  publica en el repo ni entra al PR.
-- **ADR-0033 (investigación del piloto de aislamiento de pruebas + corrección UOM) queda untracked y
-  excluido de este PR** por decisión del usuario; la corrección de UOM va sin ADR en el PR.
-- **Regularización de la arquitectura de pruebas (aislamiento transaccional) SUSPENDIDA**; solo se aplicó la
-  corrección de UOM al catálogo SAT.
+- **Resync selectivo** (ADR-0034): reemplaza el principio "reemplazo total sin preservación selectiva" de
+  ADR-0022; el resto de ADR-0022 (materialización en Borrador, narrativa fuera del resync, inmutabilidad por
+  `docstatus`) sigue vigente.
+- **Sin Custom Fields en Quotation Item ni DocTypes nuevos**; el default del % de incremento irá en
+  **acti_customs** (no en Proposal Settings), por decisión del usuario.
+- El Print Format privado del cliente (`print_format/licenciamiento_microsoft/`) sigue **untracked**.
+- **ADR-0033** sigue untracked y fuera del repo por decisión previa.
 
 ## Información faltante / riesgos
-- `page_break_before` **sin prueba automatizada** (validado solo en GUI); candidato a cubrir en un PR futuro.
-- La deuda histórica del CHANGELOG (`[No liberado]` arrastra contenido de v0.38.0 ya liberado) no se
-  regulariza en este PR.
+- Diálogo JS validado solo por lectura de código; falta QA en GUI (abrir el selector y confirmar dimensiones).
+- Trade-off aceptado (ADR-0034): el resync no persiste el % de incremento → "sincronizar costos" resetea al
+  catálogo; re-aplicar = re-cotizar.
+- La deuda histórica del CHANGELOG (`[No liberado]` arrastra contenido ya liberado) no se regulariza aquí.

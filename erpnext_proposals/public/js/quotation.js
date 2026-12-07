@@ -194,56 +194,96 @@ frappe.ui.form.on("Quotation", {
 	proposal_sections_remove: (frm) => render_proposal_preview(frm),
 });
 
-// ── Sincronización de alcance con catálogo (aviso + resync) ────────────────────
-// Acción EXPLÍCITA y separada (botón "Sincronizar alcance desde catálogo"). Refresca SCOPE/actividades/
-// costos desde el catálogo; NO reconstruye la narrativa (`proposal_sections`). NUNCA es requisito para
-// ver/imprimir: el preview/PDF es de solo lectura (ver generate_pdf).
-function proposal_resync_message() {
-	return `
-<div style="line-height:1.5">
-  <p><b>¿Sincronizar la propuesta con el catálogo vigente?</b></p>
-  <p>Esta acción actualizará el contenido de la propuesta con la información actualmente registrada en el catálogo.</p>
-  <p style="margin:8px 0 2px"><b>Se actualizará</b></p>
-  <ul style="margin:0 0 8px">
-    <li>Título, descripción, entregable, horas, fase, perfil y demás datos de las actividades generadas desde catálogo.</li>
-    <li>Descripción, metodología, resultado esperado y límites de alcance de los servicios cotizados.</li>
-    <li>Se agregarán nuevas actividades disponibles para los servicios cotizados.</li>
-    <li>Se eliminarán actividades generadas desde catálogo deshabilitadas, eliminadas o que ya no correspondan a los servicios cotizados.</li>
-  </ul>
-  <p style="margin:8px 0 2px"><b>Se conservará</b></p>
-  <ul style="margin:0 0 8px">
-    <li><b>El contenido de las secciones de la propuesta</b> (título, texto, orden, secciones agregadas a mano): esta sincronización NO toca la narrativa.</li>
-    <li>Actividades agregadas manualmente.</li>
-    <li>Alcance específico capturado para esta propuesta.</li>
-    <li>Selección de actividades incluidas en la propuesta.</li>
-    <li>Tarifas y costos propios de la cotización.</li>
-  </ul>
-  <div style="border:1px solid var(--border-color,#d1d8dd);border-radius:4px;padding:6px 10px;margin:8px 0">
-    <b>Importante:</b> si modificaste manualmente una actividad generada desde catálogo, sus campos
-    controlados por catálogo serán reemplazados por los valores vigentes.
-  </div>
-  <p><b>Después de sincronizar, revisa nuevamente la propuesta antes de enviarla a revisión.</b></p>
-</div>`;
+// ── Sincronización SELECTIVA con catálogo (ADR-0034) ───────────────────────────
+// Acción EXPLÍCITA y separada (botón "Sincronizar alcance desde catálogo"). El usuario elige por
+// casilla qué dimensiones reemplazar con el catálogo vigente; lo que no marca se PRESERVA. "Costos
+// externos" viene DESMARCADO por defecto: refrescar costos = resetear al costo del catálogo (descarta
+// ajustes manuales/cotizador). NUNCA reconstruye la narrativa (`proposal_sections`) ni es requisito
+// para ver/imprimir (el preview/PDF es de solo lectura; ver generate_pdf).
+
+// Diálogo con una casilla por dimensión. Al confirmar, invoca on_confirm(dimensions).
+function proposal_resync_dialog(on_confirm) {
+	const intro = __(
+		"Elige qué información quieres reemplazar con el catálogo vigente. Lo que no marques se conserva tal como está. Afecta solo esta propuesta en Borrador y no toca la narrativa de las secciones."
+	);
+	const d = new frappe.ui.Dialog({
+		title: __("Sincronizar desde el catálogo"),
+		fields: [
+			{
+				fieldtype: "HTML",
+				options: `<p style="line-height:1.5;margin-bottom:8px">${intro}</p>`,
+			},
+			{
+				fieldname: "scope",
+				fieldtype: "Check",
+				label: __(
+					"Alcance y actividades (título, horas, fase, perfil; agrega/elimina según catálogo)"
+				),
+				default: 1,
+			},
+			{
+				fieldname: "rates",
+				fieldtype: "Check",
+				label: __("Tarifas laborales (desde la matriz de costos)"),
+				default: 1,
+			},
+			{
+				fieldname: "behavior",
+				fieldtype: "Check",
+				label: __("Condiciones económicas (periodicidad, compromiso)"),
+				default: 1,
+			},
+			{
+				fieldname: "costs",
+				fieldtype: "Check",
+				label: __(
+					"Costos externos — reemplaza por el costo del catálogo (descarta ajustes de costo propios)"
+				),
+				default: 0,
+			},
+		],
+		primary_action_label: __("Sincronizar"),
+		primary_action(values) {
+			const dimensions = {
+				scope: values.scope ? 1 : 0,
+				rates: values.rates ? 1 : 0,
+				behavior: values.behavior ? 1 : 0,
+				costs: values.costs ? 1 : 0,
+			};
+			if (
+				!dimensions.scope &&
+				!dimensions.rates &&
+				!dimensions.behavior &&
+				!dimensions.costs
+			) {
+				frappe.msgprint(__("Selecciona al menos una dimensión para sincronizar."));
+				return;
+			}
+			d.hide();
+			on_confirm(dimensions);
+		},
+	});
+	d.show();
 }
 
-// Muestra el aviso; si el usuario confirma: guarda pendientes → ejecuta el MISMO resync real
-// (resync_scope_from_catalog) → recarga → ejecuta on_done (p. ej. abrir el PDF). Si cancela: nada.
+// Muestra el diálogo selectivo; si el usuario confirma: guarda pendientes → ejecuta el resync real con
+// las dimensiones elegidas → recarga → ejecuta on_done (p. ej. abrir el PDF). Si cancela: nada.
 function confirm_and_resync(frm, on_done) {
-	frappe.confirm(proposal_resync_message(), () => {
+	proposal_resync_dialog((dimensions) => {
 		const _resync = () =>
 			frappe.call({
 				method: "erpnext_proposals.erpnext_proposals.utils.quotation.resync_scope_from_catalog",
-				args: { quotation_name: frm.doc.name },
+				args: { quotation_name: frm.doc.name, dimensions: JSON.stringify(dimensions) },
 				freeze: true,
-				freeze_message: __("Sincronizando alcance…"),
+				freeze_message: __("Sincronizando…"),
 				callback(r) {
 					if (!r.message) return;
-					const { updated, added, removed } = r.message;
+					const { updated, removed } = r.message;
 					frappe.show_alert({
-						message: __(
-							"Alcance sincronizado — {0} actualizadas, {1} agregadas, {2} eliminadas",
-							[updated, added, removed]
-						),
+						message: __("Sincronizado — {0} actualizadas, {1} eliminadas", [
+							updated,
+							removed,
+						]),
 						indicator: "green",
 					});
 					frm.reload_doc().then(() => {
