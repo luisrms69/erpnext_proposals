@@ -55,13 +55,20 @@ esas secciones incluir en **esta** cotización:
 - Si ya iniciaste el Borrador y cambias la selección, usa **"Sincronizar alcance desde catálogo"** para
   que se refleje en el contenido congelado.
 
-**Título de la propuesta** *(recomendado)*
+**Título de la propuesta** *(obligatorio, prellenado y editable)*
 
-Texto que aparece en la portada del PDF como título principal de la propuesta. Ejemplos:
-- "Propuesta de Implementación — Módulo de Manufactura"
-- "Propuesta de Integración SAT — eCommerce"
+Texto que aparece en la portada del PDF como título principal de la propuesta.
 
-Si se deja vacío, el PDF puede mostrar el folio de la cotización como referencia.
+- **Prellenado automático (sugerencia):** mientras capturas, el sistema **sugiere** un título comercial
+  en lenguaje natural según la **clasificación de los artículos** agregados y la **plantilla** elegida
+  (p. ej. *«Propuesta de licenciamiento Microsoft»*, *«Propuesta de consultoría»*, *«Propuesta de
+  servicios profesionales»*, *«Propuesta de bolsa de horas»*, *«Propuesta de infraestructura
+  tecnológica»*, *«Propuesta de suministro de equipos»*, *«Propuesta de licenciamiento de software»*).
+  Cuando la propuesta combina categorías distintas, sugiere *«Propuesta comercial»*.
+- **No se asigna nada** hasta que haya artículos o plantilla (no aparece un título genérico prematuro).
+- **Editable:** puedes reescribirlo libremente; una vez que lo capturas o lo modificas, **no se
+  sobrescribe** con la sugerencia.
+- Es **obligatorio**: una propuesta no se guarda sin título (normalmente ya viene prellenado).
 
 **Centro de costo** *(requerido para workflow)*
 
@@ -210,7 +217,7 @@ Al avanzar el workflow también pueden aparecer advertencias que no bloquean el 
 ## Qué verificar antes de enviar a revisión
 
 - [ ] Template de propuesta asignado
-- [ ] Título de propuesta escrito (recomendado)
+- [ ] Título de propuesta (obligatorio; se prellena automáticamente y es editable)
 - [ ] Centro de costo asignado
 - [ ] Total neto mayor a cero
 - [ ] Tabla de alcance revisada y ajustada

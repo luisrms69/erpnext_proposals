@@ -347,6 +347,7 @@ frappe.ui.form.on("Quotation", {
 	proposal_template(frm) {
 		refresh_optional_sections(frm);
 		proposal_capture_notice(frm);
+		prefill_proposal_title(frm);
 
 		// Reversión en curso (evita re-disparar el handler al restaurar el valor previo).
 		if (frm.__reverting_template) {
@@ -1027,3 +1028,46 @@ function open_scope_package_dialog(frm) {
 
 	d.show();
 }
+
+// ── Título comercial sugerido — prellenado visible (ADR-0035) ──────────────────
+// Prellena `proposal_title` DURANTE la captura (set-if-empty-o-auto): nunca pisa un título que el
+// usuario escribió/editó; solo actualiza mientras el valor siga siendo el que nosotros sugerimos
+// (`frm._auto_proposal_title`). No asigna nada hasta que haya señal (artículos o plantilla) → evita
+// el genérico prematuro. La taxonomía Item Group→título la aporta otra app vía hook (Opción II); aquí
+// solo se consume el resultado del resolutor server-side (fuente única de la lógica).
+function prefill_proposal_title(frm) {
+	if (frm.doc.docstatus !== 0) return;
+	const current = (frm.doc.proposal_title || "").trim();
+	// Respeta lo capturado/editado: solo sigue si está vacío o si el valor actual es el último auto-sugerido.
+	if (current && current !== (frm._auto_proposal_title || "")) return;
+	const item_codes = (frm.doc.items || []).map((r) => r.item_code).filter(Boolean);
+	if (!item_codes.length && !frm.doc.proposal_template) return; // sin señal → no prellenar
+	frappe
+		.xcall(
+			"erpnext_proposals.erpnext_proposals.utils.quotation.suggest_proposal_title_for_form",
+			{
+				item_codes: JSON.stringify(item_codes),
+				proposal_template: frm.doc.proposal_template || null,
+			}
+		)
+		.then((title) => {
+			if (!title) return;
+			const now = (frm.doc.proposal_title || "").trim();
+			if (now && now !== (frm._auto_proposal_title || "")) return; // el usuario escribió mientras tanto
+			frm._auto_proposal_title = title;
+			frm.set_value("proposal_title", title);
+		});
+}
+
+// Dispara el prellenado al cambiar los artículos (selección de item_code o baja de líneas).
+frappe.ui.form.on("Quotation Item", {
+	item_code(frm) {
+		prefill_proposal_title(frm);
+	},
+});
+
+frappe.ui.form.on("Quotation", {
+	items_remove(frm) {
+		prefill_proposal_title(frm);
+	},
+});

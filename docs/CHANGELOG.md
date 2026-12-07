@@ -2,6 +2,20 @@
 
 ## [No liberado]
 
+### Added — Sugerencia de título comercial de la propuesta (ADR-0035)
+
+`proposal_title` pasa a **obligatorio, prellenado y editable**, con una **sugerencia** en lenguaje natural
+según la clasificación existente (Item Group de los artículos, con respaldo en el Proposal Template).
+
+- Mecanismo **genérico** en erpnext_proposals (hook `proposal_title_classifiers`, resolutor
+  `suggest_proposal_title`, seeder set-if-empty en `validate`, prellenado visible en `quotation.js`); la
+  **taxonomía** Item Group→título la aporta cada app cliente vía el hook (Opción II). Sin campos nuevos
+  (solo `reqd=1` en el campo existente), sin DocTypes, sin clasificación nueva.
+- Regla: una categoría → su título; **mixto → «Propuesta comercial»** (sin prioridad especial); sin
+  artículos → respaldo por plantilla; sin señal → no se prellena (evita el genérico prematuro). Nunca
+  sobrescribe un título capturado/editado.
+- Requiere `bench migrate` (obligatoriedad del campo) y `bench build` (JS).
+
 ### Changed — Sincronización SELECTIVA desde catálogo (ADR-0034) — v0.40.0
 
 «Sincronizar alcance desde catálogo» pasa de reaplicar todo en bloque a dejar que el usuario **elija por

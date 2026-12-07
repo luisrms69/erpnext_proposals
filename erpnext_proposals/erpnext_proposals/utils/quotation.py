@@ -152,6 +152,10 @@ def on_quotation_validate(doc, method=None):
 	# Alt 4: SEMBRAR el plazo contractual como VALOR INICIAL (solo al crear y si está vacío), ya con los
 	# compromisos materializados. Nunca sobrescribe un plazo existente ni uno provisto por la preventa.
 	_seed_contract_term(doc)
+	# Título comercial de la propuesta: VALOR INICIAL (solo si está vacío), sugerido desde la clasificación
+	# existente (Item Group de los vendidos, con respaldo en el Proposal Template). Nunca sobrescribe un
+	# título capturado/editado por el usuario. Respaldo server-side del prellenado del formulario (cubre API).
+	_seed_proposal_title(doc)
 
 
 def _validate_internal_cost_flags(doc) -> None:
@@ -301,6 +305,97 @@ def _operative_assignee_for_item(item_code: str | None, company: str | None) -> 
 
 ONE_TIME = "one_time"
 _ECONOMIC_BEHAVIORS = ("one_time", "recurring", "infrastructure")
+
+
+# Título comercial de la propuesta — mecanismo GENÉRICO (ADR-0035). erpnext_proposals NO conoce taxonomías
+# de catálogo: solo orquesta. La clasificación Item Group → título la aportan OTRAS apps vía el hook
+# `proposal_title_classifiers` (lista de dotted-paths); cada clasificador recibe (item_groups, template) y
+# devuelve {"item_titles": [...], "template_title": str|None}. Aquí se agrega el resultado con la regla:
+# una sola categoría por los artículos → ese título; varias (mixto) → fallback; sin clasificación por
+# artículos → respaldo por plantilla; y si no hay señal (sin artículos ni plantilla) → None (no prellenar).
+PROPOSAL_TITLE_FALLBACK = "Propuesta comercial"
+
+
+def _proposal_item_groups(doc) -> list:
+	"""Item Groups (hoja) de las líneas vendidas de la propuesta. Resuelve desde `item_code` si la fila aún
+	no trae `item_group` poblado (p. ej. alta reciente)."""
+	groups = []
+	for row in doc.get("items") or []:
+		ig = row.get("item_group") or (
+			frappe.get_cached_value("Item", row.get("item_code"), "item_group")
+			if row.get("item_code")
+			else None
+		)
+		if ig:
+			groups.append(ig)
+	return groups
+
+
+def _run_title_classifiers(item_groups: list, template: str | None) -> tuple:
+	"""Ejecuta los clasificadores registrados (hook). Devuelve (item_titles:set, template_title:str|None)."""
+	item_titles = set()
+	template_title = None
+	uniq = sorted(set(item_groups))
+	for path in frappe.get_hooks("proposal_title_classifiers") or []:
+		try:
+			res = frappe.get_attr(path)(item_groups=uniq, template=template) or {}
+		except Exception:
+			frappe.log_error(title="proposal_title_classifier", message=path)
+			continue
+		for t in res.get("item_titles") or []:
+			if t:
+				item_titles.add(t)
+		template_title = template_title or res.get("template_title")
+	return item_titles, template_title
+
+
+def suggest_proposal_title(doc) -> str | None:
+	"""Título comercial sugerido (lógica pura, sin escribir). Reglas (ADR-0035):
+	1. Artículos que clasifican a UNA sola categoría → ese título.
+	2. Artículos que clasifican a VARIAS categorías (mixto) → `PROPOSAL_TITLE_FALLBACK` (sin prioridad especial).
+	3. Hay artículos pero NINGUNO clasifica → `PROPOSAL_TITLE_FALLBACK`.
+	4. Sin artículos: si la PLANTILLA clasifica → ese título; si hay plantilla sin clasificación → fallback.
+	5. Sin artículos NI plantilla → None (no se prellena; evita el genérico prematuro)."""
+	item_groups = _proposal_item_groups(doc)
+	template = doc.get("proposal_template")
+	item_titles, template_title = _run_title_classifiers(item_groups, template)
+	if len(item_titles) == 1:
+		return next(iter(item_titles))
+	if len(item_titles) > 1:
+		return PROPOSAL_TITLE_FALLBACK
+	# 0 títulos por artículos
+	if item_groups:
+		return PROPOSAL_TITLE_FALLBACK
+	if template_title:
+		return template_title
+	if template:
+		return PROPOSAL_TITLE_FALLBACK
+	return None
+
+
+@frappe.whitelist()
+def suggest_proposal_title_for_form(
+	item_codes: str | None = None, proposal_template: str | None = None
+) -> str:
+	"""Sugerencia para el PRELLENADO en el formulario (incl. Quotation NUEVA/sin guardar). Recibe la lista
+	de `item_codes` capturados y la plantilla; construye un doc liviano y reutiliza `suggest_proposal_title`
+	(misma y única lógica). Devuelve "" cuando no hay señal (el JS no prellena)."""
+	codes = frappe.parse_json(item_codes) if isinstance(item_codes, str) else (item_codes or [])
+	doc = frappe._dict(
+		items=[frappe._dict(item_code=c) for c in (codes or []) if c],
+		proposal_template=proposal_template or None,
+	)
+	return suggest_proposal_title(doc) or ""
+
+
+def _seed_proposal_title(doc) -> None:
+	"""Siembra `proposal_title` como VALOR INICIAL (solo si está vacío). Respaldo server-side del prellenado
+	del formulario: cubre alta por API/integraciones. Nunca sobrescribe un título capturado/editado."""
+	if doc.get("proposal_title"):
+		return
+	title = suggest_proposal_title(doc)
+	if title:
+		doc.proposal_title = title
 
 
 def _seed_contract_term(doc) -> None:

@@ -451,3 +451,10 @@ extend_doctype_class = {
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
+
+# Hook EXTENSIBLE — sugeridor de título comercial de la propuesta (ADR-0035). Otras apps registran aquí
+# dotted-paths de clasificadores que mapean la clasificación EXISTENTE (Item Group / Proposal Template) a un
+# título natural; cada uno recibe (item_groups:list, template:str|None) y devuelve
+# {"item_titles": [str,...], "template_title": str|None}. erpnext_proposals NO define taxonomía: solo
+# orquesta y aporta el fallback "Propuesta comercial" (ver utils.quotation.suggest_proposal_title).
+proposal_title_classifiers = []
