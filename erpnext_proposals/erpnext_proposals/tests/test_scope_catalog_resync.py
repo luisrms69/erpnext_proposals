@@ -26,7 +26,10 @@ from erpnext_proposals.erpnext_proposals.tests.phases import (
 	cleanup_test_phases,
 	ensure_test_phases,
 )
-from erpnext_proposals.erpnext_proposals.utils.quotation import resync_scope_from_catalog
+from erpnext_proposals.erpnext_proposals.utils.quotation import (
+	_resolve_resync_dimensions,
+	resync_scope_from_catalog,
+)
 
 TEMPLATE = "_Test Resync Template"
 ITEM_A = "_Test Resync Item A"
@@ -712,3 +715,91 @@ class TestScopeCatalogResync(unittest.TestCase):
 				1,
 				f"El PDF oficial '{fname}' debe adjuntarse como PRIVADO (is_private=1), no público",
 			)
+
+	# ── E. Sincronización selectiva por dimensiones (ADR-0034) ───────────────────
+
+	def _require_frozen_cost_field(self):
+		if not frappe.get_meta("Quotation Item").get_field("proposal_frozen_cost_source"):
+			self.skipTest("requiere Quotation Item.proposal_frozen_cost_* (bench migrate)")
+
+	def _set_sentinel_cost(self, name, rate=999.0, source="manual_sentinel"):
+		"""Fija un costo externo centinela + marcador en la primera línea vendida y guarda. El marcador
+		hace que el guardado normal (force=False) preserve el valor; sirve para observar el resync."""
+		doc = frappe.get_doc("Quotation", name)
+		row = doc.items[0]
+		row.proposal_frozen_cost_rate = rate
+		row.proposal_frozen_cost_source = source
+		doc.save(ignore_permissions=True)
+
+	@staticmethod
+	def _cost_of(name):
+		row = frappe.get_doc("Quotation", name).items[0]
+		return float(row.get("proposal_frozen_cost_rate") or 0), row.get("proposal_frozen_cost_source")
+
+	def test_30_default_resync_preserves_external_costs(self):
+		# costs DESMARCADO por defecto → un resync normal NUNCA toca proposal_frozen_cost_*.
+		self._require_frozen_cost_field()
+		q = self._make_quotation([ITEM_A])
+		self._set_sentinel_cost(q.name)
+		res = resync_scope_from_catalog(q.name)  # defaults: costs=False
+		self.assertFalse(res["dimensions"]["costs"])
+		rate, source = self._cost_of(q.name)
+		self.assertEqual(rate, 999.0, "El costo centinela debe preservarse con costs desmarcado")
+		self.assertEqual(source, "manual_sentinel")
+
+	def test_31_resync_costs_true_refreshes_external_costs(self):
+		# Marcar 'costs' explícitamente → se re-resuelve desde el catálogo (resetea el centinela).
+		self._require_frozen_cost_field()
+		q = self._make_quotation([ITEM_A])
+		self._set_sentinel_cost(q.name)
+		res = resync_scope_from_catalog(q.name, dimensions='{"costs": 1}')
+		self.assertTrue(res["dimensions"]["costs"])
+		_, source = self._cost_of(q.name)
+		self.assertNotEqual(source, "manual_sentinel", "costs=True debe re-resolver el origen del costo")
+
+	def test_32_scope_off_preserves_scope_rows(self):
+		# scope desmarcado → las filas de alcance NO se actualizan aunque el catálogo cambie.
+		q = self._make_quotation([ITEM_A])
+		resync_scope_from_catalog(q.name)  # normaliza
+		si = frappe.get_doc("Scope Item", "_RESYNC_A1")
+		orig_title = si.title
+		si.title = "A1 cambiado para scope-off"
+		si.save(ignore_permissions=True)
+		try:
+			res = resync_scope_from_catalog(q.name, dimensions='{"scope": 0, "behavior": 1}')
+			self.assertFalse(res["dimensions"]["scope"])
+			self.assertEqual(res["updated"], 0)
+			row = self._row_by_scope(q.name, "_RESYNC_A1")
+			self.assertNotEqual(
+				row.title, "A1 cambiado para scope-off", "scope desmarcado debe preservar las filas"
+			)
+		finally:
+			si.title = orig_title
+			si.save(ignore_permissions=True)
+
+	def test_33_all_dimensions_off_raises(self):
+		# Sin ninguna dimensión seleccionada → guard de servidor (ValidationError).
+		q = self._make_quotation([ITEM_A])
+		with self.assertRaises(ValidationError):
+			resync_scope_from_catalog(q.name, dimensions='{"scope":0,"rates":0,"costs":0,"behavior":0}')
+
+	def test_34_resolve_dimensions_defaults_and_parsing(self):
+		# None → defaults (costs OFF); dict y JSON string equivalentes; clave ausente cae a su default.
+		defaults = {"scope": True, "rates": True, "costs": False, "behavior": True}
+		self.assertEqual(_resolve_resync_dimensions(None), defaults)
+		self.assertEqual(_resolve_resync_dimensions({}), defaults)
+		self.assertTrue(_resolve_resync_dimensions({"costs": 1})["costs"])
+		self.assertFalse(_resolve_resync_dimensions('{"scope": 0}')["scope"])
+		# una clave presente no altera el default de las demás: costs sigue OFF.
+		self.assertFalse(_resolve_resync_dimensions('{"rates": 1}')["costs"])
+
+	def test_35_normal_save_preserves_external_costs(self):
+		# Contrato A5: ningún proceso automático (guardado normal/validate → force=False) sobrescribe un
+		# costo ya materializado. Solo el resync con 'costs' marcado lo reemplaza.
+		self._require_frozen_cost_field()
+		q = self._make_quotation([ITEM_A])
+		self._set_sentinel_cost(q.name)
+		frappe.get_doc("Quotation", q.name).save(ignore_permissions=True)
+		rate, source = self._cost_of(q.name)
+		self.assertEqual(rate, 999.0)
+		self.assertEqual(source, "manual_sentinel")

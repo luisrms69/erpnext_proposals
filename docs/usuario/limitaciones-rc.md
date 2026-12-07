@@ -43,16 +43,22 @@ El guardado normal en Borrador es *append-only*: agrega alcances nuevos pero **n
 elimina los existentes (para no pisar ediciones hechas en la tabla).
 
 Para reflejar cambios del catálogo, usar el botón **"Sincronizar alcance desde catálogo"**
-(pestaña Propuesta, solo en Borrador). Ejecuta una sincronización completa:
+(pestaña Propuesta, solo en Borrador). Abre un diálogo donde **eliges por casilla qué información
+reemplazar** con el catálogo vigente; **lo que no marcas se conserva** tal como está:
 
-- **Actualiza** las filas generadas desde catálogo con sus valores vigentes (horas, título, fase, perfil, descripción, entregable, secuencia, código).
-- **Elimina** las filas de Scope Items deshabilitados/borrados o de Ítems ya no cotizados.
-- **Agrega** las combinaciones nuevas.
-- **Conserva** `include_in_proposal` y las filas agregadas manualmente.
+- **Alcance y actividades** (marcada por defecto): actualiza las filas generadas desde catálogo con
+  sus valores vigentes (horas, título, fase, perfil, descripción, entregable, secuencia, código) y
+  **elimina** las de Scope Items deshabilitados/borrados o de Ítems ya no cotizados. (Agregar
+  combinaciones nuevas es una acción aparte: *"Agregar Scope Items desde Items"*.)
+- **Tarifas laborales** (marcada por defecto): refresca la tarifa por perfil desde la matriz de costos.
+- **Condiciones económicas** (marcada por defecto): refresca periodicidad y compromiso.
+- **Costos externos** (**desmarcada** por defecto): reemplaza el costo congelado por el **costo
+  vigente del catálogo** (Item Price). Déjala **sin marcar** para conservar costos ajustados a mano.
 
-> **Importante:** la sincronización **sobrescribe** las ediciones manuales hechas sobre filas
-> generadas desde catálogo. Para personalizaciones permanentes, agregar **filas manuales** (con
-> el botón de agregar fila en la tabla) — esas nunca se modifican ni eliminan por la sincronización.
+> **Importante:** la sincronización **sobrescribe** los valores **solo en las dimensiones que marques**
+> (en las filas generadas desde catálogo). Las no marcadas se conservan. Las filas **agregadas
+> manualmente** nunca se modifican ni eliminan, y `include_in_proposal` siempre se conserva. Para
+> personalizaciones permanentes, usar filas manuales.
 >
 > Al pasar a *En Revisión* el alcance se **congela** y la sincronización deja de estar disponible
 > (inmutable por diseño).

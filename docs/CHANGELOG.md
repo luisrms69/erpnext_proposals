@@ -2,6 +2,22 @@
 
 ## [No liberado]
 
+### Changed — Sincronización SELECTIVA desde catálogo (ADR-0034) — v0.40.0
+
+«Sincronizar alcance desde catálogo» pasa de reaplicar todo en bloque a dejar que el usuario **elija por
+casilla** qué dimensiones reemplazar con el catálogo vigente; lo no seleccionado se **preserva**.
+
+- Dimensiones independientes: **Alcance/actividades**, **Tarifas laborales**, **Condiciones económicas** y
+  **Costos externos**. **Costos externos viene DESMARCADO por defecto**: un resync ya no sobrescribe costos
+  ya materializados salvo decisión explícita del usuario (= resetear al costo del catálogo).
+- `resync_scope_from_catalog(quotation_name, dimensions=None)` acepta banderas por dimensión;
+  `_materialize_economics` se refresca por dimensión (retrocompatible: el `validate` sigue preservando todo).
+- **Mensaje de confirmación corregido**: diálogo con una casilla por dimensión que describe con exactitud
+  qué reemplaza cada opción. Se elimina la afirmación falsa de que «tarifas y costos se conservan».
+- Inmutabilidad intacta: el resync sigue solo en Borrador; ninguna ruta automática (guardado, versión,
+  submit, workflow, PDF, reporte, scheduler) sobrescribe costos materializados (contrato cubierto por pruebas).
+- Habilita (Fase 2, acti_customs) el ajuste de costo por proveedor alternativo sin Custom Fields nuevos.
+
 ### Changed — Fuente única de contenido de propuesta y salto de página por sección (ADR-0032) — v0.39.0
 
 Todos los Print Formats obtienen la narrativa de `get_sections_snapshot(doc)` (filas materializadas en

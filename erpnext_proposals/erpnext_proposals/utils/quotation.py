@@ -802,15 +802,46 @@ def _catalog_rows_for_items(item_codes: list) -> dict:
 	return result
 
 
-@frappe.whitelist()
-def resync_scope_from_catalog(quotation_name: str) -> dict:
-	"""Sincroniza explícitamente la tabla de alcance con el catálogo Scope Item.
+# Defaults seguros de la sincronización selectiva (ADR-0034). ``costs`` DESMARCADO: un resync nunca
+# sobrescribe costos ya materializados por defecto (p. ej. ajustes de proveedor alternativo del cotizador);
+# refrescar costos es una decisión EXPLÍCITA del usuario = "resetear al costo vigente del catálogo".
+_RESYNC_DIMENSION_DEFAULTS = {"scope": True, "rates": True, "costs": False, "behavior": True}
 
-	Solo disponible en Borrador. Sobre filas ``auto_generated=1``: actualiza los campos
-	controlados por catálogo y elimina las que ya no tienen respaldo (Scope Item deshabilitado/borrado
-	o Item quitado de la cotización). **NO agrega** combinaciones faltantes (eso es la acción manual
-	``add_missing_scope_items_from_items``). Las filas ``auto_generated=0`` (personalizaciones de la
-	propuesta) nunca se tocan.
+
+def _resolve_resync_dimensions(dimensions) -> dict:
+	"""Normaliza el parámetro ``dimensions`` del resync a un dict de 4 banderas booleanas.
+
+	Acepta ``None`` (usa ``_RESYNC_DIMENSION_DEFAULTS``), un dict, o su JSON (como llega desde la UI por
+	``frappe.call``). Cada clave ausente cae a su default (en particular ``costs`` → ``False``)."""
+	if dimensions is None:
+		return dict(_RESYNC_DIMENSION_DEFAULTS)
+	if isinstance(dimensions, str):
+		dimensions = frappe.parse_json(dimensions) or {}
+	return {key: bool(dimensions.get(key, default)) for key, default in _RESYNC_DIMENSION_DEFAULTS.items()}
+
+
+@frappe.whitelist()
+def resync_scope_from_catalog(quotation_name: str, dimensions: str | None = None) -> dict:
+	"""Sincroniza explícitamente la propuesta con el catálogo, por DIMENSIONES seleccionables (ADR-0034).
+
+	``dimensions`` es un dict (o su JSON) con banderas booleanas; si es ``None`` se usan los defaults
+	seguros (``scope``/``rates``/``behavior`` activos, ``costs`` DESMARCADO). Las dimensiones NO
+	seleccionadas se PRESERVAN (mismo mecanismo idempotente del guardado normal). Solo disponible en
+	Borrador.
+
+	Dimensiones:
+
+	- ``scope``: sobre filas ``auto_generated=1`` actualiza los campos controlados por catálogo y elimina
+	  las que ya no tienen respaldo (Scope Item deshabilitado/borrado o Item quitado). **NO agrega**
+	  combinaciones faltantes (eso es ``add_missing_scope_items_from_items``). También refresca el
+	  contenido editorial de los Items vendidos (``_copy_item_proposal_fields``). Las filas
+	  ``auto_generated=0`` (personalizaciones de la propuesta) nunca se tocan.
+	- ``rates``: tarifas laborales (Proposal Cost Matrix).
+	- ``costs``: costos externos (``proposal_frozen_cost_*``) — reemplaza por el costo vigente del catálogo.
+	- ``behavior``: condiciones económicas (comportamiento/periodicidad/compromiso).
+
+	Nunca reconstruye ``proposal_sections`` (la narrativa es fuente única e inmutable, ADR-0022/0032; su
+	vía explícita es ``regenerate_sections_from_template``).
 	"""
 	doc = frappe.get_doc("Quotation", quotation_name)
 	doc.check_permission("write")
@@ -823,57 +854,63 @@ def resync_scope_from_catalog(quotation_name: str) -> dict:
 			)
 		)
 
-	item_codes = _source_item_codes(doc)
-	catalog = _catalog_rows_for_items(item_codes)
-	current_rows = {src["source_row"] for src in _source_rows(doc)}
+	dims = _resolve_resync_dimensions(dimensions)
+	if not any(dims.values()):
+		frappe.throw(_("Selecciona al menos una dimensión para sincronizar."))
 
 	updated = 0
 	removed = 0
-	kept = []
-	for row in list(doc.quotation_scope_items or []):
-		if not row.auto_generated:
-			# Fila propiedad de la propuesta — nunca se toca ni elimina.
+	if dims["scope"]:
+		item_codes = _source_item_codes(doc)
+		catalog = _catalog_rows_for_items(item_codes)
+		current_rows = {src["source_row"] for src in _source_rows(doc)}
+
+		kept = []
+		for row in list(doc.quotation_scope_items or []):
+			if not row.auto_generated:
+				# Fila propiedad de la propuesta — nunca se toca ni elimina.
+				kept.append(row)
+				continue
+			# Identidad Tema 1: si la FILA ORIGEN (ocurrencia) ya no existe en la propuesta, quitar su snapshot.
+			# (Solo aplica a filas con source_row; los snapshots legacy siguen la regla por item_code de abajo.)
+			if row.get("source_row") and row.source_row not in current_rows:
+				removed += 1
+				continue
+			fields = catalog.get((row.item_code, row.scope_item))
+			if fields is None:
+				# Sin respaldo en catálogo (deshabilitado/borrado o Item quitado) → eliminar.
+				removed += 1
+				continue
+			row_changed = False
+			for field in _CATALOG_CONTROLLED_FIELDS:
+				if row.get(field) != fields[field]:
+					row.set(field, fields[field])
+					row_changed = True
+			if row_changed:
+				updated += 1
 			kept.append(row)
-			continue
-		# Identidad Tema 1: si la FILA ORIGEN (ocurrencia) ya no existe en la propuesta, quitar su snapshot.
-		# (Solo aplica a filas con source_row; los snapshots legacy siguen la regla por item_code de abajo.)
-		if row.get("source_row") and row.source_row not in current_rows:
-			removed += 1
-			continue
-		fields = catalog.get((row.item_code, row.scope_item))
-		if fields is None:
-			# Sin respaldo en catálogo (deshabilitado/borrado o Item quitado) → eliminar.
-			removed += 1
-			continue
-		row_changed = False
-		for field in _CATALOG_CONTROLLED_FIELDS:
-			if row.get(field) != fields[field]:
-				row.set(field, fields[field])
-				row_changed = True
-		if row_changed:
-			updated += 1
-		kept.append(row)
 
-	doc.set("quotation_scope_items", kept)
+		doc.set("quotation_scope_items", kept)
 
-	# El resync NO agrega combinaciones faltantes: solo actualiza las filas auto-generadas contra el
-	# catálogo y elimina las que perdieron respaldo. Recuperar faltantes es una acción MANUAL explícita
-	# (`add_missing_scope_items_from_items`); el guardado y el resync nunca repueblan.
+		# El resync NO agrega combinaciones faltantes: solo actualiza las filas auto-generadas contra el
+		# catálogo y elimina las que perdieron respaldo. Recuperar faltantes es una acción MANUAL explícita
+		# (`add_missing_scope_items_from_items`); el guardado y el resync nunca repueblan.
 
-	# Resync explícito (acción del usuario): refresca los cuatro valores del bloque del servicio en TODAS
-	# las líneas. **NO** reconstruye `proposal_sections`: la narrativa materializada es la fuente única del
-	# contenido de la propuesta (ADR-0022) y NUNCA se re-pulla desde el Template/Section por un resync —
-	# de lo contrario se perderían las ediciones manuales (título/contenido/hide_title/orden/ad-hoc). El
-	# resync sincroniza SCOPE/ITEMS/COSTOS, no la narrativa.
-	_copy_item_proposal_fields(doc, force=True)
-	# Reaplicación explícita también de la economía: recalcula tarifas/costos/comportamiento desde los
-	# masters vigentes en TODAS las filas. Es la única vía de refresco (nada se actualiza "mágicamente").
-	_materialize_economics(doc, force=True)
+		# Contenido editorial de los Items vendidos (dimensión `scope`). **NO** reconstruye
+		# `proposal_sections`: la narrativa materializada es la fuente única del contenido (ADR-0022/0032) y
+		# NUNCA se re-pulla desde el Template/Section por un resync (su vía es `regenerate_sections_from_template`).
+		_copy_item_proposal_fields(doc, force=True)
+
+	# Reaplicación explícita de la economía SOLO en las dimensiones seleccionadas; las no seleccionadas se
+	# preservan. Es la única vía de refresco de economía (nada se actualiza "mágicamente"); `costs` viene
+	# desmarcado por defecto para no pisar costos ya materializados (ADR-0034).
+	_materialize_economics(doc, rates=dims["rates"], costs=dims["costs"], behavior=dims["behavior"])
 	doc.save()
 	return {
 		"updated": updated,
 		"removed": removed,
 		"total": len(doc.quotation_scope_items),
+		"dimensions": dims,
 	}
 
 
@@ -1158,7 +1195,14 @@ def get_template_optional_sections(template: str) -> list:
 	return out
 
 
-def _materialize_economics(doc, force: bool = False) -> None:
+def _materialize_economics(
+	doc,
+	force: bool = False,
+	*,
+	rates: bool | None = None,
+	costs: bool | None = None,
+	behavior: bool | None = None,
+) -> None:
 	"""Materializa la economía de la propuesta en la Quotation Draft (patrón nativo, como la narrativa).
 
 	Resuelve y persiste en las filas los valores económicos desde masters/configuración:
@@ -1166,13 +1210,19 @@ def _materialize_economics(doc, force: bool = False) -> None:
 	(Proposal Settings). Desde ese momento son datos propios de la Quotation; cambios posteriores en los
 	masters NO se propagan. ``docstatus=1`` los congela; el freeze ya no recalcula.
 
-	- Sin ``force``: solo materializa las filas AÚN NO materializadas (marcador: ``*_source`` / behavior
-	  presente). Un guardado normal no recalcula ni consulta masters.
-	- ``force=True`` (reaplicación explícita vía resync): recalcula y reemplaza en TODAS las filas.
+	- Sin ``force`` ni banderas: solo materializa las filas AÚN NO materializadas (marcador: ``*_source`` /
+	  behavior presente). Un guardado normal no recalcula ni consulta masters.
+	- ``force=True`` (reaplicación explícita en bloque): recalcula y reemplaza en TODAS las filas.
+	- ``rates`` / ``costs`` / ``behavior`` (reaplicación SELECTIVA vía resync): cada dimensión se refresca
+	  solo si su bandera es ``True``; las no seleccionadas se PRESERVAN. Cuando una bandera es ``None`` cae
+	  al valor de ``force`` (retrocompatibilidad: el ``validate`` llama sin banderas → todo preserva).
 	"""
-	_materialize_costing_rates(doc, force)
-	_materialize_item_costs(doc, force)
-	_materialize_economic_behavior(doc, force)
+	rates = force if rates is None else rates
+	costs = force if costs is None else costs
+	behavior = force if behavior is None else behavior
+	_materialize_costing_rates(doc, rates)
+	_materialize_item_costs(doc, costs)
+	_materialize_economic_behavior(doc, behavior)
 
 
 def _materialize_costing_rates(doc, force: bool = False) -> None:
