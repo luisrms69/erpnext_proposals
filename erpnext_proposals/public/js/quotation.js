@@ -60,7 +60,7 @@ function autofill_proposal_group_from_crm_deal(frm) {
 function proposal_capture_notice(frm) {
 	const REQUIRED = [
 		{ fn: "proposal_template", label: __("Proposal Template") },
-		{ fn: "proposal_group", label: __("Folio de control CRM") },
+		{ fn: "proposal_group", label: __("Folio de control HUBSPOT/CRM") },
 		{ fn: "proposal_cost_center", label: __("Proposal Cost Center") },
 	];
 	frm.remove_custom_button(__("Completar datos de la propuesta"));

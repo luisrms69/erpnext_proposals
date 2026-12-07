@@ -67,15 +67,15 @@ Si se deja vacío, el PDF puede mostrar el folio de la cotización como referenc
 
 Seleccionar el centro de costo al que se asignará el proyecto. Este dato se propaga automáticamente al Proyecto y a la Sales Order.
 
-**Folio de control CRM** *(requerido)*
+**Folio de control HUBSPOT/CRM** *(requerido)*
 
 Número de control proveniente del CRM que agrupa las versiones de una misma propuesta (normalmente el ID del deal en tu CRM). *(Campo interno: `proposal_group`; su función y el versionado no cambian — solo se renombró la etiqueta visible, antes «Grupo de propuesta».)*
 
-- **Autocompletado desde Frappe CRM:** cuando la Cotización se crea desde **Frappe CRM** y el campo **Frappe CRM Deal** tiene valor, **Folio de control CRM** se completa **automáticamente** con ese mismo valor al crear la Cotización.
-- Si ya capturaste un **Folio de control CRM** manualmente, **no se sobrescribe**.
+- **Autocompletado desde Frappe CRM:** cuando la Cotización se crea desde **Frappe CRM** y el campo **Frappe CRM Deal** tiene valor, **Folio de control HUBSPOT/CRM** se completa **automáticamente** con ese mismo valor al crear la Cotización.
+- Si ya capturaste un **Folio de control HUBSPOT/CRM** manualmente, **no se sobrescribe**.
 - La automatización aplica al **crear** la Cotización. Un respaldo del lado servidor cubre además la creación por **API e integraciones** (no solo desde el formulario).
 
-> **Captura asistida:** al crear una cotización nueva, los tres campos obligatorios (**Plantilla**, **Folio de control CRM** y **Centro de costo**) aparecen juntos al inicio de la pestaña **Propuesta**, en la sección **«Datos de la propuesta»**. Si falta alguno, un **aviso no bloqueante** lo indica y ofrece un botón para ir directo a él; el aviso se actualiza al completarlos y desaparece cuando están todos. Cuando la cotización llega **desde el CRM** con los datos ya poblados, no aparece ningún aviso ni paso adicional.
+> **Captura asistida:** al crear una cotización nueva, los tres campos obligatorios (**Plantilla**, **Folio de control HUBSPOT/CRM** y **Centro de costo**) aparecen juntos al inicio de la pestaña **Propuesta**, en la sección **«Datos de la propuesta»**. Si falta alguno, un **aviso no bloqueante** lo indica y ofrece un botón para ir directo a él; el aviso se actualiza al completarlos y desaparece cuando están todos. Cuando la cotización llega **desde el CRM** con los datos ya poblados, no aparece ningún aviso ni paso adicional.
 
 ---
 
