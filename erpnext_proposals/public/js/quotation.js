@@ -689,10 +689,14 @@ frappe.ui.form.on("Quotation", {
 				() => {
 					const fields = [
 						{
-							fieldname: "reason",
-							label: __("Motivo de revisión"),
+							// Consulta (solo lectura) del MOTIVO DEL RECHAZO ya registrado en esta propuesta
+							// rechazada; no se vuelve a pedir. El autor documenta los cambios en el resumen.
+							fieldname: "rejection_reason_display",
+							label: __("Motivo del rechazo"),
 							fieldtype: "Small Text",
-							reqd: 1,
+							read_only: 1,
+							default:
+								frm.doc.proposal_revision_reason || __("(sin motivo registrado)"),
 						},
 						{
 							fieldname: "summary",
@@ -702,12 +706,11 @@ frappe.ui.form.on("Quotation", {
 					];
 					frappe.prompt(
 						fields,
-						({ reason, summary }) => {
+						({ summary }) => {
 							frappe.call({
 								method: "erpnext_proposals.erpnext_proposals.utils.proposal_versioning.create_new_proposal_version",
 								args: {
 									quotation_name: frm.doc.name,
-									reason,
 									summary: summary || "",
 								},
 								freeze: true,
@@ -1184,5 +1187,53 @@ frappe.ui.form.on("Quotation Item", {
 	},
 	rate(frm) {
 		render_economic_summary(frm);
+	},
+});
+
+// ── Rechazo con captura OBLIGATORIA del motivo (ADR-0037) ──────────────────────
+// `before_workflow_action` es JS-only (v16). Para las acciones de rechazo interceptamos: Frappe YA
+// congeló la pantalla antes del trigger y solo descongela si se aplica la transición nativa; por eso
+// aquí descongelamos, pedimos el motivo (obligatorio) y ejecutamos `reject_proposal` (que registra el
+// motivo y aplica la transición de forma ATÓMICA en el servidor), y devolvemos una promesa pendiente
+// para NO disparar además la transición nativa (evita doble). El guard server-side exige el motivo igual.
+const _REJECT_ACTIONS = ["Rechazar", "Rechazar por Cliente"];
+frappe.ui.form.on("Quotation", {
+	before_workflow_action(frm) {
+		const action = frm.selected_workflow_action;
+		if (!_REJECT_ACTIONS.includes(action)) return; // otras acciones: flujo nativo normal
+		frappe.dom.unfreeze(); // deshacer el freeze que Frappe aplicó antes del trigger
+		frappe.prompt(
+			[
+				{
+					fieldname: "reason",
+					label: __("Motivo del rechazo"),
+					fieldtype: "Small Text",
+					reqd: 1,
+				},
+			],
+			({ reason }) => {
+				frappe
+					.call({
+						method: "erpnext_proposals.erpnext_proposals.utils.proposal_rejection.reject_proposal",
+						args: { quotation: frm.doc.name, reason, action },
+						freeze: true,
+						freeze_message: __("Rechazando…"),
+					})
+					.then((r) => {
+						if (r.message) {
+							frappe.show_alert({
+								message: __("Propuesta rechazada"),
+								indicator: "orange",
+							});
+							frm.reload_doc();
+						}
+					});
+			},
+			__("Rechazar propuesta"),
+			__("Rechazar")
+		);
+		// Promesa pendiente: la transición NATIVA no se aplica (la hace reject_proposal). Si el usuario
+		// cancela el diálogo, no ocurre ninguna transición y la pantalla ya quedó descongelada.
+		return new Promise(() => {});
 	},
 });

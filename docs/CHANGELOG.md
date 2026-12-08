@@ -2,6 +2,26 @@
 
 ## [No liberado]
 
+### Added — Motivo de rechazo obligatorio + notificación al autor (ADR-0037)
+
+Al **Rechazar** una propuesta (y «Rechazar por Cliente») el aprobador **captura el motivo de forma
+obligatoria** en ese momento; motivo y transición son **atómicos**; el motivo queda **inmutable**.
+
+- Reutiliza el campo existente `proposal_revision_reason` como «motivo de rechazo de ESTA versión»
+  (capturado al rechazar, en el doc rechazado; `read_only=1`). **No** se relabela ni se migran valores
+  legacy (sin re-atribuir significado). Cada versión conserva su motivo → historial por la cadena.
+- `reject_proposal` (whitelisted): escribe el motivo (`db.set_value`, bypass de submitted) y aplica la
+  transición en la misma transacción. JS `before_workflow_action` pide el motivo; guard server-side exige
+  motivo en toda transición `→ Rechazada` (fail-closed).
+- `create_new_proposal_version` ya no pide el motivo: la versión nueva nace con el motivo vacío; el autor
+  consulta el motivo del rechazo anterior (read-only) y documenta en `proposal_revision_summary`.
+- Notification nativa `Propuesta Rechazada - Autor` (**`condition_type=Python`** — obligatorio para que
+  dispare solo al pasar a Rechazada): Value Change de `workflow_state == "Rechazada"`, al **autor (owner) +
+  asignados** (`send_to_all_assignees`), **Email + System Notification**, con motivo y enlace; **un aviso
+  por destinatario** (dedup nativo con `set()`). Mensaje inline (sin Email Template).
+- Requiere `bench migrate` (read_only del campo + Notification) y `bench build` (JS).
+
+
 ### Added — Resumen económico compacto en el formulario de Quotation (ADR-0036)
 
 Panel `<details>` **colapsado por defecto**, sobre la tabla de productos (primera pestaña), con tres bloques:

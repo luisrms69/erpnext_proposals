@@ -374,18 +374,20 @@ def _resolve_new_version_payment(old):
 
 
 @frappe.whitelist()
-def create_new_proposal_version(quotation_name: str, reason: str, summary: str = "") -> str:
+def create_new_proposal_version(quotation_name: str, summary: str = "", reason: str | None = None) -> str:
 	"""
 	Create a new proposal version from a Rejected submitted Quotation.
+
+	El motivo del rechazo YA quedó registrado en el doc rechazado (`proposal_revision_reason`, capturado
+	al Rechazar) y NO se vuelve a pedir aquí. La nueva versión nace con su `proposal_revision_reason`
+	VACÍO (se llenará solo si ESTA versión se rechaza); el autor documenta los cambios en `summary`
+	(`proposal_revision_summary`). `reason` se acepta por compatibilidad de llamadas previas pero se ignora.
 
 	Atomicity: insert + superseded_by_proposal update happen in the same
 	Frappe transaction. No manual commit. Lock on Proposal Group prevents
 	race conditions.
 	"""
 	assert_can_manage_proposals()
-
-	if not reason:
-		frappe.throw(_("El motivo de revisión es obligatorio."))
 
 	old = frappe.get_doc("Quotation", quotation_name)
 	assert_can_create_new_version(old)
@@ -456,7 +458,9 @@ def create_new_proposal_version(quotation_name: str, reason: str, summary: str =
 			"previous_proposal": old.name,
 			"superseded_by_proposal": None,
 			"proposal_project": None,
-			"proposal_revision_reason": reason,
+			# `proposal_revision_reason` NO se fija aquí: es el «motivo de rechazo de ESTA versión» y se
+			# captura solo al Rechazar. La versión nueva nace con el motivo vacío (ver ADR-0037). El autor
+			# consulta el motivo del rechazo anterior (previous_proposal) y documenta en el resumen.
 			"proposal_revision_summary": summary,
 			# Formato efectivo anterior heredado como override editable; el congelado se recongela.
 			"proposal_print_format": inherited_print_format,

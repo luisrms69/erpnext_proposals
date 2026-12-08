@@ -163,6 +163,13 @@ fixtures = [
 			]
 		],
 	},
+	# Notification nativa del rechazo (ADR-0037): avisa al autor (owner) + usuarios asignados
+	# (Send to All Assignees) por Email + System Notification. Dispara solo al pasar a Rechazada
+	# (condition_type = Python). El mensaje vive inline en la propia Notification (sin Email Template).
+	{
+		"doctype": "Notification",
+		"filters": [["name", "in", ["Propuesta Rechazada - Autor"]]],
+	},
 ]
 
 # Each item in the list will be shown as an app in the apps page
