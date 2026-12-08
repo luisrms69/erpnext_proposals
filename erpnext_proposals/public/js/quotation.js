@@ -1071,3 +1071,118 @@ frappe.ui.form.on("Quotation", {
 		prefill_proposal_title(frm);
 	},
 });
+
+// ── Resumen económico compacto en el formulario (Acuerdo 07 / ADR-0036) ────────
+// Sección <details> COLAPSADA por defecto, insertada ARRIBA de la tabla de productos (primera pestaña).
+// Reutiliza el motor económico (endpoint get_economic_summary); respeta el permiso de rentabilidad (si
+// no está permitido, no se muestra). NO persiste nada. El motor lee el estado GUARDADO → si el formulario
+// tiene cambios sin guardar se muestra un aviso para evitar presentar información desactualizada.
+function _fmt_money(v, cur) {
+	return format_currency(flt(v), cur);
+}
+
+function _ep_econ_block(title, rows) {
+	const body = rows
+		.map(
+			(r) =>
+				`<tr><td style="color:var(--text-muted)">${r[0]}</td>` +
+				`<td style="text-align:right"><b>${r[1]}</b></td>` +
+				(r[2] != null
+					? `<td style="text-align:right;color:var(--text-muted)">${r[2]}</td>`
+					: "<td></td>") +
+				`</tr>`
+		)
+		.join("");
+	return (
+		`<div style="flex:1;min-width:210px"><div style="font-weight:600;margin-bottom:4px">${title}</div>` +
+		`<table class="table table-bordered" style="margin:0;font-size:12px"><tbody>${body}</tbody></table></div>`
+	);
+}
+
+function render_economic_summary(frm) {
+	const grid = frm.fields_dict.items && frm.fields_dict.items.$wrapper;
+	if (!grid) return;
+	const cleanup = () => grid.parent().find(".ep-econ-summary").remove();
+	if (frm.is_new() || !frm.doc.name) {
+		cleanup();
+		return;
+	}
+	frappe.call({
+		method: "erpnext_proposals.erpnext_proposals.utils.economic_summary.get_economic_summary",
+		args: { quotation: frm.doc.name },
+		callback(r) {
+			cleanup();
+			const s = r.message;
+			if (!s || !s.permitted) return; // sin permiso de rentabilidad → no se muestra
+			const cur = s.currency;
+			const na = __("No aplicable");
+			const pct = (v) => flt(v).toFixed(1) + "%";
+			const resumen = _ep_econ_block(__("Resumen económico"), [
+				[__("Venta contractual"), _fmt_money(s.resumen.venta_contractual, cur)],
+				[__("Costo integrado"), _fmt_money(s.resumen.costo_integrado, cur)],
+				[__("Utilidad estimada"), _fmt_money(s.resumen.utilidad, cur)],
+				[__("Margen"), pct(s.resumen.margen_pct)],
+			]);
+			const c = s.composicion_costo;
+			const costo = _ep_econ_block(__("Composición del costo"), [
+				[__("Mano de obra"), _fmt_money(c.mano_obra.amount, cur), pct(c.mano_obra.pct)],
+				[
+					__("Compras externas"),
+					_fmt_money(c.compras_externas.amount, cur),
+					pct(c.compras_externas.pct),
+				],
+				[__("Total"), _fmt_money(c.total, cur), "100%"],
+			]);
+			const sv = s.servicios;
+			const servicios = _ep_econ_block(__("Indicadores de servicios"), [
+				[__("Horas estimadas"), flt(sv.horas_estimadas).toFixed(1)],
+				[
+					__("Costo prom./hora"),
+					sv.costo_promedio_hora == null ? na : _fmt_money(sv.costo_promedio_hora, cur),
+				],
+				[
+					__("Precio prom./hora"),
+					sv.precio_promedio_hora == null
+						? na
+						: _fmt_money(sv.precio_promedio_hora, cur),
+				],
+			]);
+			const dirty = frm.is_dirty()
+				? `<div style="color:var(--yellow-600,#b7791f);font-size:11px;margin-top:4px">${__(
+						"Hay cambios sin guardar — guarda para recalcular el resumen."
+				  )}</div>`
+				: "";
+			const html =
+				`<details class="ep-econ-summary" style="margin:8px 0;border:1px solid var(--border-color,#d1d8dd);border-radius:6px;padding:6px 10px">` +
+				`<summary style="cursor:pointer;font-weight:600">${__(
+					"Resumen económico"
+				)}</summary>` +
+				`<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">${resumen}${costo}${servicios}</div>` +
+				dirty +
+				`</details>`;
+			$(html).insertBefore(grid);
+		},
+	});
+}
+
+frappe.ui.form.on("Quotation", {
+	refresh(frm) {
+		render_economic_summary(frm);
+	},
+});
+
+// Al cambiar artículos, re-render (actualiza el aviso de "sin guardar"; tras guardar muestra cifras frescas).
+frappe.ui.form.on("Quotation Item", {
+	items_remove(frm) {
+		render_economic_summary(frm);
+	},
+	item_code(frm) {
+		render_economic_summary(frm);
+	},
+	qty(frm) {
+		render_economic_summary(frm);
+	},
+	rate(frm) {
+		render_economic_summary(frm);
+	},
+});

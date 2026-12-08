@@ -2,6 +2,22 @@
 
 ## [No liberado]
 
+### Added — Resumen económico compacto en el formulario de Quotation (ADR-0036)
+
+Panel `<details>` **colapsado por defecto**, sobre la tabla de productos (primera pestaña), con tres bloques:
+**Resumen económico** (venta contractual, costo integrado, utilidad, margen %), **Composición del costo**
+(mano de obra y compras externas con importe y % de participación) e **Indicadores de servicios** (horas
+estimadas, costo prom./hora, precio prom./hora).
+
+- **Reutiliza** el motor económico (`get_profitability_data`, fuente única); no duplica cálculo ni crea
+  campos persistentes.
+- **Precio prom./hora** por criterio A con **anti-distorsión**: solo ingreso/horas de líneas donde la mano
+  de obra domina el costo externo (excluye licencias, equipos y productos con mano de obra accesoria).
+- Sin horas → indicadores por hora **«No aplicable»**. Respeta el **permiso de rentabilidad** (no se muestra
+  sin rol). Se re-renderiza al cambiar artículos; avisa si hay cambios sin guardar.
+- Requiere `bench build` (JS). No requiere `bench migrate` (sin cambios de esquema).
+
+
 ### Added — Sugerencia de título comercial de la propuesta (ADR-0035)
 
 `proposal_title` pasa a **obligatorio, prellenado y editable**, con una **sugerencia** en lenguaje natural
