@@ -36,6 +36,14 @@ def _on_workflow_transition(doc, old_state: str, new_state: str):
 
 		assert_economic_snapshot_complete(doc)
 
+	# Motivo de rechazo OBLIGATORIO desde el SERVIDOR, para AMBAS transiciones a Rechazada
+	# («Rechazar» desde En Revisión y «Rechazar por Cliente» desde Enviada al Cliente). Garantía
+	# server-side fail-closed: aunque se intente por API o cualquier otra vía, sin motivo la transición
+	# NO se completa. El flujo normal lo setea atómicamente en `proposal_rejection.reject_proposal` antes
+	# de aplicar la transición; este guard es la red de seguridad.
+	if new_state == "Rechazada" and not (doc.get("proposal_revision_reason") or "").strip():
+		frappe.throw(_("El motivo de rechazo es obligatorio para rechazar la propuesta."))
+
 	# Borrador → En Revision: validate, warn, FREEZE proposal and attach PDFs
 	# Note: Rechazada → Borrador is impossible at doc level since Rechazada has
 	# doc_status=1. Frappe blocks all transitions from submitted to draft natively.

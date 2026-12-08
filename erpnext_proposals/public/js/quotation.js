@@ -60,7 +60,7 @@ function autofill_proposal_group_from_crm_deal(frm) {
 function proposal_capture_notice(frm) {
 	const REQUIRED = [
 		{ fn: "proposal_template", label: __("Proposal Template") },
-		{ fn: "proposal_group", label: __("Folio de control CRM") },
+		{ fn: "proposal_group", label: __("Folio de control HUBSPOT/CRM") },
 		{ fn: "proposal_cost_center", label: __("Proposal Cost Center") },
 	];
 	frm.remove_custom_button(__("Completar datos de la propuesta"));
@@ -347,6 +347,7 @@ frappe.ui.form.on("Quotation", {
 	proposal_template(frm) {
 		refresh_optional_sections(frm);
 		proposal_capture_notice(frm);
+		prefill_proposal_title(frm);
 
 		// Reversión en curso (evita re-disparar el handler al restaurar el valor previo).
 		if (frm.__reverting_template) {
@@ -688,10 +689,14 @@ frappe.ui.form.on("Quotation", {
 				() => {
 					const fields = [
 						{
-							fieldname: "reason",
-							label: __("Motivo de revisión"),
+							// Consulta (solo lectura) del MOTIVO DEL RECHAZO ya registrado en esta propuesta
+							// rechazada; no se vuelve a pedir. El autor documenta los cambios en el resumen.
+							fieldname: "rejection_reason_display",
+							label: __("Motivo del rechazo"),
 							fieldtype: "Small Text",
-							reqd: 1,
+							read_only: 1,
+							default:
+								frm.doc.proposal_revision_reason || __("(sin motivo registrado)"),
 						},
 						{
 							fieldname: "summary",
@@ -701,12 +706,11 @@ frappe.ui.form.on("Quotation", {
 					];
 					frappe.prompt(
 						fields,
-						({ reason, summary }) => {
+						({ summary }) => {
 							frappe.call({
 								method: "erpnext_proposals.erpnext_proposals.utils.proposal_versioning.create_new_proposal_version",
 								args: {
 									quotation_name: frm.doc.name,
-									reason,
 									summary: summary || "",
 								},
 								freeze: true,
@@ -1027,3 +1031,209 @@ function open_scope_package_dialog(frm) {
 
 	d.show();
 }
+
+// ── Título comercial sugerido — prellenado visible (ADR-0035) ──────────────────
+// Prellena `proposal_title` DURANTE la captura (set-if-empty-o-auto): nunca pisa un título que el
+// usuario escribió/editó; solo actualiza mientras el valor siga siendo el que nosotros sugerimos
+// (`frm._auto_proposal_title`). No asigna nada hasta que haya señal (artículos o plantilla) → evita
+// el genérico prematuro. La taxonomía Item Group→título la aporta otra app vía hook (Opción II); aquí
+// solo se consume el resultado del resolutor server-side (fuente única de la lógica).
+function prefill_proposal_title(frm) {
+	if (frm.doc.docstatus !== 0) return;
+	const current = (frm.doc.proposal_title || "").trim();
+	// Respeta lo capturado/editado: solo sigue si está vacío o si el valor actual es el último auto-sugerido.
+	if (current && current !== (frm._auto_proposal_title || "")) return;
+	const item_codes = (frm.doc.items || []).map((r) => r.item_code).filter(Boolean);
+	if (!item_codes.length && !frm.doc.proposal_template) return; // sin señal → no prellenar
+	frappe
+		.xcall(
+			"erpnext_proposals.erpnext_proposals.utils.quotation.suggest_proposal_title_for_form",
+			{
+				item_codes: JSON.stringify(item_codes),
+				proposal_template: frm.doc.proposal_template || null,
+			}
+		)
+		.then((title) => {
+			if (!title) return;
+			const now = (frm.doc.proposal_title || "").trim();
+			if (now && now !== (frm._auto_proposal_title || "")) return; // el usuario escribió mientras tanto
+			frm._auto_proposal_title = title;
+			frm.set_value("proposal_title", title);
+		});
+}
+
+// Dispara el prellenado al cambiar los artículos (selección de item_code o baja de líneas).
+frappe.ui.form.on("Quotation Item", {
+	item_code(frm) {
+		prefill_proposal_title(frm);
+	},
+});
+
+frappe.ui.form.on("Quotation", {
+	items_remove(frm) {
+		prefill_proposal_title(frm);
+	},
+});
+
+// ── Resumen económico compacto en el formulario (Acuerdo 07 / ADR-0036) ────────
+// Sección <details> COLAPSADA por defecto, insertada ARRIBA de la tabla de productos (primera pestaña).
+// Reutiliza el motor económico (endpoint get_economic_summary); respeta el permiso de rentabilidad (si
+// no está permitido, no se muestra). NO persiste nada. El motor lee el estado GUARDADO → si el formulario
+// tiene cambios sin guardar se muestra un aviso para evitar presentar información desactualizada.
+function _fmt_money(v, cur) {
+	return format_currency(flt(v), cur);
+}
+
+function _ep_econ_block(title, rows) {
+	const body = rows
+		.map(
+			(r) =>
+				`<tr><td style="color:var(--text-muted)">${r[0]}</td>` +
+				`<td style="text-align:right"><b>${r[1]}</b></td>` +
+				(r[2] != null
+					? `<td style="text-align:right;color:var(--text-muted)">${r[2]}</td>`
+					: "<td></td>") +
+				`</tr>`
+		)
+		.join("");
+	return (
+		`<div style="flex:1;min-width:210px"><div style="font-weight:600;margin-bottom:4px">${title}</div>` +
+		`<table class="table table-bordered" style="margin:0;font-size:12px"><tbody>${body}</tbody></table></div>`
+	);
+}
+
+function render_economic_summary(frm) {
+	const grid = frm.fields_dict.items && frm.fields_dict.items.$wrapper;
+	if (!grid) return;
+	const cleanup = () => grid.parent().find(".ep-econ-summary").remove();
+	if (frm.is_new() || !frm.doc.name) {
+		cleanup();
+		return;
+	}
+	frappe.call({
+		method: "erpnext_proposals.erpnext_proposals.utils.economic_summary.get_economic_summary",
+		args: { quotation: frm.doc.name },
+		callback(r) {
+			cleanup();
+			const s = r.message;
+			if (!s || !s.permitted) return; // sin permiso de rentabilidad → no se muestra
+			const cur = s.currency;
+			const na = __("No aplicable");
+			const pct = (v) => flt(v).toFixed(1) + "%";
+			const resumen = _ep_econ_block(__("Resumen económico"), [
+				[__("Venta contractual"), _fmt_money(s.resumen.venta_contractual, cur)],
+				[__("Costo integrado"), _fmt_money(s.resumen.costo_integrado, cur)],
+				[__("Utilidad estimada"), _fmt_money(s.resumen.utilidad, cur)],
+				[__("Margen"), pct(s.resumen.margen_pct)],
+			]);
+			const c = s.composicion_costo;
+			const costo = _ep_econ_block(__("Composición del costo"), [
+				[__("Mano de obra"), _fmt_money(c.mano_obra.amount, cur), pct(c.mano_obra.pct)],
+				[
+					__("Compras externas"),
+					_fmt_money(c.compras_externas.amount, cur),
+					pct(c.compras_externas.pct),
+				],
+				[__("Total"), _fmt_money(c.total, cur), "100%"],
+			]);
+			const sv = s.servicios;
+			const servicios = _ep_econ_block(__("Indicadores de servicios"), [
+				[__("Horas estimadas"), flt(sv.horas_estimadas).toFixed(1)],
+				[
+					__("Costo prom./hora"),
+					sv.costo_promedio_hora == null ? na : _fmt_money(sv.costo_promedio_hora, cur),
+				],
+				[
+					__("Precio prom./hora"),
+					sv.precio_promedio_hora == null
+						? na
+						: _fmt_money(sv.precio_promedio_hora, cur),
+				],
+			]);
+			const dirty = frm.is_dirty()
+				? `<div style="color:var(--yellow-600,#b7791f);font-size:11px;margin-top:4px">${__(
+						"Hay cambios sin guardar — guarda para recalcular el resumen."
+				  )}</div>`
+				: "";
+			const html =
+				`<details class="ep-econ-summary" style="margin:8px 0;border:1px solid var(--border-color,#d1d8dd);border-radius:6px;padding:6px 10px">` +
+				`<summary style="cursor:pointer;font-weight:600">${__(
+					"Resumen económico"
+				)}</summary>` +
+				`<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">${resumen}${costo}${servicios}</div>` +
+				dirty +
+				`</details>`;
+			$(html).insertBefore(grid);
+		},
+	});
+}
+
+frappe.ui.form.on("Quotation", {
+	refresh(frm) {
+		render_economic_summary(frm);
+	},
+});
+
+// Al cambiar artículos, re-render (actualiza el aviso de "sin guardar"; tras guardar muestra cifras frescas).
+frappe.ui.form.on("Quotation Item", {
+	items_remove(frm) {
+		render_economic_summary(frm);
+	},
+	item_code(frm) {
+		render_economic_summary(frm);
+	},
+	qty(frm) {
+		render_economic_summary(frm);
+	},
+	rate(frm) {
+		render_economic_summary(frm);
+	},
+});
+
+// ── Rechazo con captura OBLIGATORIA del motivo (ADR-0037) ──────────────────────
+// `before_workflow_action` es JS-only (v16). Para las acciones de rechazo interceptamos: Frappe YA
+// congeló la pantalla antes del trigger y solo descongela si se aplica la transición nativa; por eso
+// aquí descongelamos, pedimos el motivo (obligatorio) y ejecutamos `reject_proposal` (que registra el
+// motivo y aplica la transición de forma ATÓMICA en el servidor), y devolvemos una promesa pendiente
+// para NO disparar además la transición nativa (evita doble). El guard server-side exige el motivo igual.
+const _REJECT_ACTIONS = ["Rechazar", "Rechazar por Cliente"];
+frappe.ui.form.on("Quotation", {
+	before_workflow_action(frm) {
+		const action = frm.selected_workflow_action;
+		if (!_REJECT_ACTIONS.includes(action)) return; // otras acciones: flujo nativo normal
+		frappe.dom.unfreeze(); // deshacer el freeze que Frappe aplicó antes del trigger
+		frappe.prompt(
+			[
+				{
+					fieldname: "reason",
+					label: __("Motivo del rechazo"),
+					fieldtype: "Small Text",
+					reqd: 1,
+				},
+			],
+			({ reason }) => {
+				frappe
+					.call({
+						method: "erpnext_proposals.erpnext_proposals.utils.proposal_rejection.reject_proposal",
+						args: { quotation: frm.doc.name, reason, action },
+						freeze: true,
+						freeze_message: __("Rechazando…"),
+					})
+					.then((r) => {
+						if (r.message) {
+							frappe.show_alert({
+								message: __("Propuesta rechazada"),
+								indicator: "orange",
+							});
+							frm.reload_doc();
+						}
+					});
+			},
+			__("Rechazar propuesta"),
+			__("Rechazar")
+		);
+		// Promesa pendiente: la transición NATIVA no se aplica (la hace reject_proposal). Si el usuario
+		// cancela el diálogo, no ocurre ninguna transición y la pantalla ya quedó descongelada.
+		return new Promise(() => {});
+	},
+});

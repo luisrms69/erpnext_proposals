@@ -1,0 +1,24 @@
+[
+ {
+  "doctype": "Notification",
+  "name": "Propuesta Rechazada - Autor",
+  "enabled": 1,
+  "is_standard": 0,
+  "channel": "Email",
+  "send_system_notification": 1,
+  "send_to_all_assignees": 1,
+  "document_type": "Quotation",
+  "event": "Value Change",
+  "value_changed": "workflow_state",
+  "condition_type": "Python",
+  "condition": "doc.workflow_state == \"Rechazada\"",
+  "subject": "Propuesta rechazada: {{ doc.name }}",
+  "recipients": [
+   {
+    "doctype": "Notification Recipient",
+    "receiver_by_document_field": "owner"
+   }
+  ],
+  "message": "<p>Tu propuesta <b>{{ doc.name }}</b>{% if doc.proposal_title %} («{{ doc.proposal_title }}»){% endif %} fue <b>rechazada</b>.</p>\n<p><b>Motivo del rechazo:</b> {{ doc.proposal_revision_reason or \"(no especificado)\" }}</p>\n<p><a href=\"{{ frappe.utils.get_url_to_form('Quotation', doc.name) }}\">Abrir la cotización</a></p>"
+ }
+]

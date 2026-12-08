@@ -42,7 +42,7 @@ enlace a la Cotización.
 
 | Dato en el Proyecto | Origen en la propuesta |
 |---|---|
-| Nombre del proyecto | Título de la propuesta **con el Folio de control CRM al final** (`Título — Folio`); si el título ya termina con el folio, no se duplica. Si no hay título, usa `{nombre del cliente} — {Folio de control CRM}`. Se respeta el límite del campo (140): si excede, se recorta solo la parte base y se conserva el folio al final. *(Campo interno `proposal_group`; sin cambios funcionales.)* |
+| Nombre del proyecto | Título de la propuesta **con el Folio de control HUBSPOT/CRM al final** (`Título — Folio`); si el título ya termina con el folio, no se duplica. Si no hay título, usa `{nombre del cliente} — {Folio de control HUBSPOT/CRM}`. Se respeta el límite del campo (140): si excede, se recorta solo la parte base y se conserva el folio al final. *(Campo interno `proposal_group`; sin cambios funcionales.)* |
 | Cliente | Cliente de la Cotización |
 | Centro de costo | Campo "Centro de costo" de la pestaña Propuesta |
 | Fecha de inicio esperada | Ancla del proyecto (fecha de la Cotización) |

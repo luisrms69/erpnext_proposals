@@ -55,27 +55,34 @@ esas secciones incluir en **esta** cotización:
 - Si ya iniciaste el Borrador y cambias la selección, usa **"Sincronizar alcance desde catálogo"** para
   que se refleje en el contenido congelado.
 
-**Título de la propuesta** *(recomendado)*
+**Título de la propuesta** *(obligatorio, prellenado y editable)*
 
-Texto que aparece en la portada del PDF como título principal de la propuesta. Ejemplos:
-- "Propuesta de Implementación — Módulo de Manufactura"
-- "Propuesta de Integración SAT — eCommerce"
+Texto que aparece en la portada del PDF como título principal de la propuesta.
 
-Si se deja vacío, el PDF puede mostrar el folio de la cotización como referencia.
+- **Prellenado automático (sugerencia):** mientras capturas, el sistema **sugiere** un título comercial
+  en lenguaje natural según la **clasificación de los artículos** agregados y la **plantilla** elegida
+  (p. ej. *«Propuesta de licenciamiento Microsoft»*, *«Propuesta de consultoría»*, *«Propuesta de
+  servicios profesionales»*, *«Propuesta de bolsa de horas»*, *«Propuesta de infraestructura
+  tecnológica»*, *«Propuesta de suministro de equipos»*, *«Propuesta de licenciamiento de software»*).
+  Cuando la propuesta combina categorías distintas, sugiere *«Propuesta comercial»*.
+- **No se asigna nada** hasta que haya artículos o plantilla (no aparece un título genérico prematuro).
+- **Editable:** puedes reescribirlo libremente; una vez que lo capturas o lo modificas, **no se
+  sobrescribe** con la sugerencia.
+- Es **obligatorio**: una propuesta no se guarda sin título (normalmente ya viene prellenado).
 
 **Centro de costo** *(requerido para workflow)*
 
 Seleccionar el centro de costo al que se asignará el proyecto. Este dato se propaga automáticamente al Proyecto y a la Sales Order.
 
-**Folio de control CRM** *(requerido)*
+**Folio de control HUBSPOT/CRM** *(requerido)*
 
 Número de control proveniente del CRM que agrupa las versiones de una misma propuesta (normalmente el ID del deal en tu CRM). *(Campo interno: `proposal_group`; su función y el versionado no cambian — solo se renombró la etiqueta visible, antes «Grupo de propuesta».)*
 
-- **Autocompletado desde Frappe CRM:** cuando la Cotización se crea desde **Frappe CRM** y el campo **Frappe CRM Deal** tiene valor, **Folio de control CRM** se completa **automáticamente** con ese mismo valor al crear la Cotización.
-- Si ya capturaste un **Folio de control CRM** manualmente, **no se sobrescribe**.
+- **Autocompletado desde Frappe CRM:** cuando la Cotización se crea desde **Frappe CRM** y el campo **Frappe CRM Deal** tiene valor, **Folio de control HUBSPOT/CRM** se completa **automáticamente** con ese mismo valor al crear la Cotización.
+- Si ya capturaste un **Folio de control HUBSPOT/CRM** manualmente, **no se sobrescribe**.
 - La automatización aplica al **crear** la Cotización. Un respaldo del lado servidor cubre además la creación por **API e integraciones** (no solo desde el formulario).
 
-> **Captura asistida:** al crear una cotización nueva, los tres campos obligatorios (**Plantilla**, **Folio de control CRM** y **Centro de costo**) aparecen juntos al inicio de la pestaña **Propuesta**, en la sección **«Datos de la propuesta»**. Si falta alguno, un **aviso no bloqueante** lo indica y ofrece un botón para ir directo a él; el aviso se actualiza al completarlos y desaparece cuando están todos. Cuando la cotización llega **desde el CRM** con los datos ya poblados, no aparece ningún aviso ni paso adicional.
+> **Captura asistida:** al crear una cotización nueva, los tres campos obligatorios (**Plantilla**, **Folio de control HUBSPOT/CRM** y **Centro de costo**) aparecen juntos al inicio de la pestaña **Propuesta**, en la sección **«Datos de la propuesta»**. Si falta alguno, un **aviso no bloqueante** lo indica y ofrece un botón para ir directo a él; el aviso se actualiza al completarlos y desaparece cuando están todos. Cuando la cotización llega **desde el CRM** con los datos ya poblados, no aparece ningún aviso ni paso adicional.
 
 ---
 
@@ -210,7 +217,7 @@ Al avanzar el workflow también pueden aparecer advertencias que no bloquean el 
 ## Qué verificar antes de enviar a revisión
 
 - [ ] Template de propuesta asignado
-- [ ] Título de propuesta escrito (recomendado)
+- [ ] Título de propuesta (obligatorio; se prellena automáticamente y es editable)
 - [ ] Centro de costo asignado
 - [ ] Total neto mayor a cero
 - [ ] Tabla de alcance revisada y ajustada
