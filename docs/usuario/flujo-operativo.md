@@ -112,6 +112,8 @@ Borrador → En Revisión → Aprobada → Enviada al Cliente → Ganada
 
 > **Importante:** al pasar a **En Revisión**, la Cotización queda bloqueada permanentemente (submitted). Si se rechaza, se puede crear una nueva versión con trazabilidad desde el botón "Crear nueva versión" en la propuesta rechazada.
 
+> **Motivo de rechazo obligatorio y aviso al autor.** Al **Rechazar** (y al **Rechazar por Cliente**) el sistema pide un **motivo obligatorio** en ese momento; el motivo queda **registrado de forma permanente** en la propuesta rechazada y **no se puede editar después**. Al guardarse el rechazo, el **autor de la propuesta y los usuarios asignados** reciben un **aviso** —correo y notificación en la campana— con el motivo y un enlace a la cotización (un aviso por persona). Al usar **"Crear nueva versión"**, el motivo del rechazo anterior se muestra **solo para consulta** (no se vuelve a pedir) y el autor documenta los cambios de la nueva versión en el campo **Resumen de la revisión**.
+
 ### Condiciones para avanzar cualquier estado
 
 Antes de procesar cualquier cambio de estado, el sistema verifica automáticamente:
