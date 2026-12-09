@@ -2,15 +2,51 @@
 
 ## [No liberado]
 
-### Docs — ADR-0038 Configurador comercial integral (arquitectura funcional)
+### Added — Configurador comercial integral (ADR-0038)
 
-Documento de arquitectura **funcional** (Aceptada) del configurador comercial, **genérico e independiente
-de cualquier organización**: navegación por Item Groups, raíz comercial por Company, 5 perfiles de captura
-resueltos por Item/Item Group (perfil ≠ comportamiento económico), captura en tabla nativa + diálogos +
-integración de catálogo externo por extensión, cantidades fijo/proporcional/particular, costos «un costo,
-un origen», bolsas con horas comercializadas ≠ ejecución (seguimiento por Timesheets), y continuidad a
-OV/OC como requisito pendiente de diseño. Regulariza la navegación de ADR-0027..0038 en mkdocs. Sin
-cambios de código.
+Implementación del configurador comercial descrito en el ADR-0038, **genérico e independiente de cualquier
+organización** y con **máxima reutilización** de las capacidades existentes. Núcleo probado por tests:
+
+- **Núcleo económico «un costo, un origen»** (`utils/configurator.py`): precio por **margen BRUTO**
+  (`precio = ROUNDUP(costo / (1 − margen), 2)` → 100 con 25 % = 133.34), **distinto** del markup nativo de
+  ERPNext; escribe el campo nativo `rate` y el margen lo deriva el motor económico existente.
+- **Perfiles de captura** (Producto / Servicio profesional / Bolsa de horas / Catálogo externo /
+  Convencional) resueltos por herencia **Item → Item Group → raíz comercial de la Company → Convencional**;
+  nuevos Custom Fields `proposal_capture_profile` (Item, Item Group) y `commercial_root_item_group` en
+  Proposal Settings. El perfil es independiente del comportamiento económico (recurrencia).
+- **Registro extensible** de catálogos externos por el hook `proposal_capture_profiles` (mismo patrón que
+  `proposal_title_classifiers`): el núcleo no conoce catálogos concretos.
+- **Modos de cantidad** `fijo` / `proporcional` / `particular` para costos externos (Item requerido, con
+  `base_qty` en la regla) **y** para actividades/alcance (`quantity_mode` en Scope Item: escala las horas
+  por la cantidad de la línea al sembrar y en el resync — recálculo proporcional desde el valor base;
+  particular conservado). Default `fijo` = comportamiento histórico.
+- **Configuradores de servicio profesional y bolsa de horas** (`add_service` / `add_hours_bundle`,
+  probados): línea + actividades (perfil = Designation + horas, costo de mano de obra por matriz de
+  costos) + costos externos (required items) + condiciones económicas por línea (excepción); la bolsa usa
+  `qty = horas comercializadas` y su alcance se vuelve Tasks al ganar (seguimiento por Timesheets).
+- **Continuidad de identidad del producto Quotation → OV → OC** (**probada por tests**): fabricante y
+  No. de parte (`proposal_manufacturer`, `proposal_manufacturer_part_no` en Quotation Item / Sales Order
+  Item, `proposal_supplier` en Quotation Item) viajan nativamente a la OV y se propagan (fill-if-empty) a
+  los campos **nativos** `manufacturer` / `manufacturer_part_no` del renglón de compra.
+- **Captura del despachador** (`utils/capture.py`, probado): navegación de la jerarquía comercial
+  (`commercial_tree` / `items_in_group`), resolución de perfil + handler externo (`resolve_profile`),
+  precio/margen (`compute_price` / `compute_margin`) y **captura múltiple de productos** (`add_products`)
+  con valores comunes + excepción por línea + precio directo, identidad particular y congelamiento de
+  costo **multimoneda** (ADR-0024), sin duplicar el costo.
+- **Despachador general en el formulario** (`public/js/quotation_configurator.js`): botón «Agregar
+  producto o servicio» que navega la familia, resuelve el perfil y presenta el mecanismo de captura;
+  para productos abre la captura múltiple; para un catálogo externo **despacha al handler registrado**
+  (sin duplicar su botón propio).
+- Integra un catálogo externo (apps privadas) por el nuevo mecanismo de extensión y reutiliza el motor
+  de margen genérico (fuente única del redondeo comercial). Regulariza la navegación de ADR-0027..0038 en mkdocs.
+- Requiere `bench migrate` (7 Custom Fields + campos de Proposal Settings / regla) y `bench build` (JS).
+
+> **Pendiente (siguiente etapa):** (a) **generación efectiva de requerimientos de adquisición** en el
+> proyecto al ganar (actividades de aprovisionamiento + Material Requests nativas desde los costos externos,
+> con la identidad) y su **facturación/trazabilidad** — hoy está cubierta la propagación de identidad
+> Quotation → OV → OC, no la generación de requerimientos; (b) **reutilización del configurador desde OV/OC**
+> sin Quotation previa (la maquinaria de captura hoy está acoplada a Quotation). La edición posterior de los
+> productos capturados se hace por la tabla nativa.
 
 ### Added — Motivo de rechazo obligatorio + notificación al autor (ADR-0037)
 

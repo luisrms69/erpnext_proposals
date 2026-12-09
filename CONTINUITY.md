@@ -1,56 +1,75 @@
 # CONTINUITY.md — erpnext_proposals
 
 **Fecha:** 2026-12-08
-**Rama activa:** `docs/arquitectura-configurador-comercial` (base `upstream/version-16` = v0.41.0 → objetivo **v0.41.1**, PATCH)
-**Tarea actual:** Cerrar el ciclo **documental** del ADR-0038 (arquitectura funcional del configurador comercial), antes de iniciar el diseño técnico.
+**Rama activa:** `docs/arquitectura-configurador-comercial` (base `upstream/version-16` = v0.41.0 → objetivo **v0.42.0**, MINOR)
+**Tarea actual:** Configurador comercial integral (ADR-0038) — **ADR + implementación en un solo PR**.
 
 ---
 
 ## Recuperación rápida
 
-PR **solo documental** sobre `upstream/version-16`:
+Un único PR sobre `upstream/version-16` con el ADR-0038 **y** su implementación (decisión del usuario:
+no hay release solo-documental; el ADR y su implementación son el mismo desarrollo). Bump **MINOR**
+(nuevas capacidades compatibles hacia atrás). Los 3 commits documentales previos se conservan.
 
-- `docs/adr/0038-configurador-comercial-integral.md` — ADR **Aceptada** con la arquitectura **funcional**
-  del configurador comercial (genérica, independiente de cualquier organización).
-- `mkdocs.yml` — navegación: ADR-0038 + regularización de entradas faltantes ADR-0027..0037 (solo nav).
-- `docs/CHANGELOG.md` — entrada del ADR-0038.
-- `erpnext_proposals/__init__.py` — bump `0.41.0 → 0.41.1` (PATCH, docs).
+Implementación (tests en el site de pruebas dedicado, suite completa **944 OK**):
 
-Objetivo inmediato: autorizar en el gate `pr-ready` el **push + creación del PR**; el merge lo hace el
-usuario (`/ship merge`); luego release v0.41.1.
+- `utils/configurator.py` — núcleo genérico: margen bruto (`price_from_cost_and_margin`), resolución de
+  perfil de captura por herencia Item→Item Group→raíz comercial→Convencional, registro extensible
+  (`get_capture_profile_handlers`).
+- `utils/capture.py` — capa del despachador: navegación comercial, `resolve_profile` (+ handler externo),
+  `compute_price`/`compute_margin` y `add_products` (captura múltiple, común+excepción+precio directo,
+  identidad, costo congelado multimoneda).
+- `public/js/quotation_configurator.js` — botón «Agregar producto o servicio»: navega la familia, resuelve
+  el perfil, captura múltiple de productos y despacha al handler de catálogo externo registrado.
+- `utils/quotation.py` — modos de cantidad del Item requerido (`fijo`/`proporcional`/`particular` + `base_qty`).
+- `utils/purchase_order.py` + doc_event `Purchase Order.validate` — continuidad de identidad OV→OC
+  (fill-if-empty a `manufacturer`/`manufacturer_part_no` nativos).
+- `fixtures/custom_field.json` (+ allowlist `hooks.py`) — 7 Custom Fields autorizados:
+  `proposal_capture_profile` (Item, Item Group), `proposal_manufacturer` / `proposal_manufacturer_part_no`
+  (Quotation Item, Sales Order Item), `proposal_supplier` (Quotation Item).
+- Proposal Settings `commercial_root_item_group`; Proposal Required Item Rule `quantity_mode` + `base_qty`.
+- `acti_customs` (rama `feat/commercial-configurator-integration`) — registra su catálogo externo en el
+  hook `proposal_capture_profiles` y delega el margen al motor genérico; sin tocar su UI.
 
-Criterio de avance: PR abierto a `version-16` con CI en verde.
+Tests nuevos: `test_configurator.py` (11), `test_capture.py` (6), continuidad `test_identity_continuity.py`
+(3), modos de cantidad en `test_required_items_autoload.py` (4).
 
 ---
 
 ## Estado actual
 
-### Ya cerrado
-- Arquitectura **funcional** del configurador comercial consolidada y **aprobada** como ADR-0038.
-- Correcciones aprobadas aplicadas: bolsas con seguimiento por **Timesheets** (sin Blanket Order como
-  mecanismo); se retiró la estimación «90 %»; nav de ADR regularizado; estado **Aceptada**.
-- `client-data-gate` **limpio** en todos los archivos versionables; `mkdocs build --strict` OK.
+### Ya cerrado (implementado + probado)
+- Núcleo económico (margen bruto), resolución de perfiles, registro extensible, continuidad de identidad
+  Quotation→OV→OC — **probada por tests**.
+- Despachador general + captura múltiple de productos + **configuradores de servicio profesional y bolsa de
+  horas** (`add_service`/`add_hours_bundle`, server probado + JS funcional, sin «en construcción») + despacho
+  a catálogo externo. Integración del catálogo externo; margen reutilizado.
+- **Escalamiento de cantidades** `fijo/proporcional/particular` para costos externos **y** actividades/alcance
+  (Scope Item `quantity_mode`), al sembrar y en resync — probado.
+- Pruebas: mismo Item maestro independiente, versionamiento preserva identidad, multimoneda.
+- Migrate en site de pruebas y de referencia funcional; `bench build`. Suite completa **951 OK**.
 
-### En progreso
-- `/ship pr` documental: preparado hasta el gate `pr-ready` (sin push).
+### Pendiente (siguiente etapa — NO implementado todavía)
+- **Continuidad operativa a adquisición** (item 3): generación efectiva de requerimientos de adquisición en
+  el proyecto al ganar (actividades de aprovisionamiento + Material Requests nativas desde los costos
+  externos, con identidad) + facturación + trazabilidad. Hoy está la propagación de identidad a OV/OC, no la
+  **generación** de requerimientos. Extiende ADR-0026 (Buying nativo) con continuidad HACIA él; no re-modela
+  compras en la propuesta.
+- **Reutilización del configurador desde OV/OC** sin Quotation previa (item 4): la maquinaria de captura
+  (economía/alcance/costo congelado) hoy está acoplada a Quotation. Posibilidad arquitectónica, **no**
+  implementada.
 
-### Pendiente inmediato
-1. Autorizar push + PR del ADR-0038 (v0.41.1).
-2. Merge (usuario, `/ship merge`) → sync + release v0.41.1.
-3. **Después del cierre documental:** iniciar el **diseño técnico** del configurador (perfiles, columnas,
-   resolución, escalamiento de cantidades, continuidad a OV/OC) — **aún no iniciado**.
-
-### No repetir
-- **No** incluir información de ninguna organización/cliente en documentación versionada (arquitectura
-  genérica). Aplicar `client-data-gate` antes de versionar.
+### Pendiente de entrega (no resolver aún, por indicación del usuario)
+- Versionamiento final y operaciones de publicación (push/PR/merge/release). Bump provisional v0.42.0.
 
 ---
 
-## Decisiones vigentes
-- La arquitectura del configurador es **genérica**; las integraciones especializadas se conectan por un
-  **mecanismo de extensión** (sin acoplar a apps privadas ni organizaciones).
-- La continuidad a **OV/OC** (compras, inventarios, series, fiscal) es **requisito pendiente de diseño**,
-  no una solución resuelta por tener Buying nativo.
+## Riesgos / cuidados
+- La arquitectura de `erpnext_proposals` permanece **genérica** (sin datos de cliente). Los catálogos
+  concretos se conectan por extensión desde apps privadas.
+- Mantener el control estricto de los **7 Custom Fields** autorizados: no agregar campos nativos ni
+  Property Setters adicionales sin autorización específica.
 
 ---
 
@@ -58,13 +77,7 @@ Criterio de avance: PR abierto a `version-16` con CI en verde.
 
 ### Leer primero
 - `docs/adr/0038-configurador-comercial-integral.md`
+- `erpnext_proposals/erpnext_proposals/utils/configurator.py`
 
 ### No tocar
-- `version-16` (protegida). Código operativo / DocTypes / fixtures (el diseño técnico es posterior).
-
----
-
-## Riesgos / cuidados
-- Mantener la arquitectura **independiente de cliente** en toda la documentación.
-- El escalamiento de cantidades (fijo/proporcional/particular) es el único elemento conceptual nuevo a
-  diseñar con cuidado en la etapa técnica.
+- `version-16` (protegida).
