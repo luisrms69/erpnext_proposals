@@ -60,6 +60,18 @@ nav:
     - ADR-0024 Costo externo multimoneda: adr/0024-costo-externo-multimoneda.md
     - ADR-0025 Generación Project/Tasks por Item: adr/0025-generacion-project-tasks-por-item.md
     - ADR-0026 Eliminación del abastecimiento en la propuesta: adr/0026-eliminacion-abastecimiento-en-propuesta.md
+    - ADR-0027 Esfuerzo operativo en la evaluación económica: adr/0027-esfuerzo-operativo-en-evaluacion-economica.md
+    - ADR-0028 Valor contractual completo en Quotation/Sales Order: adr/0028-valor-contractual-completo-quotation-sales-order.md
+    - ADR-0029 Facturación recurrente con Subscription: adr/0029-facturacion-recurrente-subscription.md
+    - ADR-0030 Bolsas de horas y contratos marco: adr/0030-bolsas-de-horas-blanket-order.md
+    - ADR-0031 Subcontratación y costo externo por Buying: adr/0031-subcontratacion-costo-externo-buying.md
+    - ADR-0032 Fuente única de contenido y presentación: adr/0032-fuente-unica-contenido-y-presentacion.md
+    - ADR-0033 UOM del catálogo SAT en pruebas: adr/0033-aislamiento-uom-en-pruebas.md
+    - ADR-0034 Sincronización selectiva desde catálogo: adr/0034-sincronizacion-selectiva-catalogo.md
+    - ADR-0035 Sugerencia de título comercial: adr/0035-sugerencia-titulo-comercial.md
+    - ADR-0036 Resumen económico en el formulario: adr/0036-resumen-economico-formulario.md
+    - ADR-0037 Motivo de rechazo y notificación: adr/0037-motivo-rechazo-y-notificacion.md
+    - ADR-0038 Configurador comercial integral: adr/0038-configurador-comercial-integral.md
 
 theme:
   name: material
