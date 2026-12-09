@@ -223,7 +223,8 @@ app_include_js = ["/assets/erpnext_proposals/js/proposal_print_format.js"]
 # include js in doctype views
 doctype_js = {
 	"Quotation": ["public/js/quotation.js", "public/js/quotation_configurator.js"],
-	"Sales Order": "public/js/sales_order.js",
+	"Sales Order": ["public/js/sales_order.js", "public/js/sop_configurator.js"],
+	"Purchase Order": "public/js/sop_configurator.js",
 	"Item": "public/js/item.js",
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
