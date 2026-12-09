@@ -488,9 +488,29 @@ def procurement_occurrences(quotation) -> list:
 				"subject": _("Aprovisionar") + f" — {item_name}",
 				"qty": ri.qty,
 				"uom": ri.uom,
+				# Identidad particular del componente (ADR-0038) para la actividad y la compra nativa.
+				"manufacturer": ri.get("manufacturer"),
+				"manufacturer_part_no": ri.get("manufacturer_part_no"),
+				"supplier": ri.get("supplier"),
+				"description": ri.get("description"),
 			}
 		)
 	return out
+
+
+def _procurement_task_description(act: dict) -> str:
+	"""Descripción de la Task «Aprovisionar»: cantidad + identidad particular capturada (fabricante /
+	No. de parte / proveedor / descripción), para la visibilidad operativa y la compra nativa (ADR-0038)."""
+	lines = [_("Cantidad a adquirir: {0} {1}").format(act["qty"], act["uom"] or "")]
+	if act.get("manufacturer"):
+		lines.append(_("Fabricante: {0}").format(act["manufacturer"]))
+	if act.get("manufacturer_part_no"):
+		lines.append(_("No. de parte: {0}").format(act["manufacturer_part_no"]))
+	if act.get("supplier"):
+		lines.append(_("Proveedor sugerido: {0}").format(act["supplier"]))
+	if act.get("description"):
+		lines.append(act["description"])
+	return "\n".join(lines)
 
 
 def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
@@ -729,7 +749,7 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 				"is_group": 0,
 				"expected_time": 0,
 				"exp_start_date": project.get("expected_start_date") or None,
-				"description": _("Cantidad a adquirir: {0} {1}").format(act["qty"], act["uom"] or ""),
+				"description": _procurement_task_description(act),
 				"status": "Open",
 				"source_quotation": quotation.name,
 				"source_quotation_item_row": source_row,

@@ -9,6 +9,13 @@
   "item",
   "qty",
   "uom",
+  "identity_section",
+  "manufacturer",
+  "manufacturer_part_no",
+  "supplier",
+  "identity_col",
+  "description",
+  "source_item_row",
   "auto_generated",
   "cost_snapshot_section",
   "frozen_cost_rate",
@@ -55,6 +62,49 @@
    "in_list_view": 1,
    "label": "Unidad",
    "options": "UOM"
+  },
+  {
+   "description": "Identidad particular del componente externo a adquirir (ADR-0038). Dos renglones pueden compartir el mismo Item maestro con identidad distinta; por eso se captura aquí, no se deriva del maestro.",
+   "fieldname": "identity_section",
+   "fieldtype": "Section Break",
+   "label": "Identidad particular"
+  },
+  {
+   "description": "Fabricante particular de este componente (maestro nativo Manufacturer).",
+   "fieldname": "manufacturer",
+   "fieldtype": "Link",
+   "label": "Fabricante",
+   "options": "Manufacturer"
+  },
+  {
+   "description": "Número de parte del fabricante para este componente.",
+   "fieldname": "manufacturer_part_no",
+   "fieldtype": "Data",
+   "label": "No. de parte del fabricante"
+  },
+  {
+   "description": "Proveedor sugerido para adquirir este componente (maestro nativo Supplier).",
+   "fieldname": "supplier",
+   "fieldtype": "Link",
+   "label": "Proveedor",
+   "options": "Supplier"
+  },
+  {
+   "fieldname": "identity_col",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Descripción particular del componente (prevalece sobre la del Item maestro en la compra).",
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Descripción particular"
+  },
+  {
+   "description": "Referencia inequívoca al renglón comercial de origen (fila de Quotation Item que requiere este componente). Trazabilidad propuesta → adquisición.",
+   "fieldname": "source_item_row",
+   "fieldtype": "Data",
+   "label": "Renglón de origen",
+   "read_only": 1
   },
   {
    "default": "0",

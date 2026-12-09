@@ -631,7 +631,13 @@ def _autoload_required_items(doc) -> None:
 				continue  # ya está como requerido, o ya es una línea vendida → no duplicar
 			doc.append(
 				"required_items",
-				{"item": req, "qty": _required_item_qty(rule, it), "auto_generated": 1},
+				{
+					"item": req,
+					"qty": _required_item_qty(rule, it),
+					"auto_generated": 1,
+					# Trazabilidad propuesta → adquisición (ADR-0038): renglón vendido que dispara el componente.
+					"source_item_row": it.name,
+				},
 			)
 			present_required.add(req)
 

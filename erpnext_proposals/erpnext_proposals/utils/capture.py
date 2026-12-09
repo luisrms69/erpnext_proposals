@@ -210,20 +210,30 @@ def _append_activities(doc, item_code: str, activities: list) -> None:
 		)
 
 
-def _append_externals(doc, externals: list) -> None:
-	"""Agrega costos externos del servicio como ``Proposal Required Item`` (item / qty / uom)."""
+def _append_externals(doc, externals: list) -> list:
+	"""Agrega costos externos del servicio como ``Proposal Required Item`` con su **identidad particular**
+	(fabricante / No. de parte / proveedor / descripción; ADR-0038). Devuelve las filas agregadas (para fijar
+	después del save la referencia al renglón de origen, cuyo ``name`` se asigna al guardar)."""
+	rows = []
 	for ext in externals or []:
 		item = ext.get("item")
 		if not item:
 			continue
-		doc.append(
-			"required_items",
-			{
-				"item": item,
-				"qty": flt(ext.get("qty")) or 1.0,
-				"uom": ext.get("uom") or frappe.db.get_value("Item", item, "stock_uom"),
-			},
+		rows.append(
+			doc.append(
+				"required_items",
+				{
+					"item": item,
+					"qty": flt(ext.get("qty")) or 1.0,
+					"uom": ext.get("uom") or frappe.db.get_value("Item", item, "stock_uom"),
+					"manufacturer": ext.get("manufacturer"),
+					"manufacturer_part_no": ext.get("part_no"),
+					"supplier": ext.get("supplier"),
+					"description": ext.get("description"),
+				},
+			)
 		)
+	return rows
 
 
 @frappe.whitelist()
@@ -256,8 +266,15 @@ def add_service(
 	row = q.append("items", {"item_code": item_code, "qty": 1, "rate": rate})
 	_apply_line_economic(row, economic)
 	_append_activities(q, item_code, activities)
-	_append_externals(q, externals)
+	ext_rows = _append_externals(q, externals)
 	q.save()
+
+	# Renglón de origen de cada componente externo = la línea de servicio (su `name` se asigna al guardar).
+	# Trazabilidad propuesta → adquisición (ADR-0038).
+	for ext_row in ext_rows:
+		frappe.db.set_value(
+			"Proposal Required Item", ext_row.name, "source_item_row", row.name, update_modified=False
+		)
 	return {"quotation": q.name, "service_row": row.name, "rate": rate}
 
 
