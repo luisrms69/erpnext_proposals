@@ -194,7 +194,6 @@ class TestProcurement(unittest.TestCase):
 			"cada actividad traza a su propia fila de Required Item",
 		)
 
-
 	def test_propuesta_mixta_producto_servicio_y_externo(self):
 		# Un documento con producto (con alcance), servicio vendido (sin alcance -> «Entregar») y componente
 		# externo (-> «Aprovisionar»): los tres resultados operativos coexisten sin duplicarse.
