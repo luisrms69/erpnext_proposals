@@ -47,21 +47,25 @@ Tests nuevos: `test_configurator.py` (11), `test_capture.py` (6), continuidad `t
   a catálogo externo. Integración del catálogo externo; margen reutilizado.
 - **Escalamiento de cantidades** `fijo/proporcional/particular` para costos externos **y** actividades/alcance
   (Scope Item `quantity_mode`), al sembrar y en resync — probado.
-- Pruebas: mismo Item maestro independiente, versionamiento preserva identidad, multimoneda.
-- Migrate en site de pruebas y de referencia funcional; `bench build`. Suite completa **951 OK**.
+- **Punto 5 — continuidad operativa a adquisición/compra/facturación (COMPLETO, probado):** actividades de
+  aprovisionamiento «Aprovisionar» por componente externo (hours=0, sin duplicar costo); identidad particular
+  en Proposal Required Item (DocType propio: manufacturer/part_no/supplier/description/source_item_row);
+  `utils/purchasing.py` → Material Request nativa → Orden de Compra nativa (operador-triggered, proveedor
+  sugerido aplicado, trazabilidad por renglón, permisos nativos, idempotente); facturación OV→Factura; bolsa
+  de horas → Tasks → Timesheet.
+- Pruebas: mismo Item maestro independiente, versionamiento preserva identidad, multimoneda, MR→OC, seguridad.
+- Migrate en site de pruebas y de referencia funcional; `bench build`. Suite completa **963 OK**.
 
-### Pendiente (siguiente etapa — NO implementado todavía)
-- **Continuidad operativa a adquisición** (item 3): generación efectiva de requerimientos de adquisición en
-  el proyecto al ganar (actividades de aprovisionamiento + Material Requests nativas desde los costos
-  externos, con identidad) + facturación + trazabilidad. Hoy está la propagación de identidad a OV/OC, no la
-  **generación** de requerimientos. Extiende ADR-0026 (Buying nativo) con continuidad HACIA él; no re-modela
-  compras en la propuesta.
-- **Reutilización del configurador desde OV/OC** sin Quotation previa (item 4): la maquinaria de captura
-  (economía/alcance/costo congelado) hoy está acoplada a Quotation. Posibilidad arquitectónica, **no**
-  implementada.
+### Pendiente (punto 6 — NO implementado todavía)
+- **Reutilización del configurador desde OV/OC** sin Quotation previa: operar la captura (perfiles, economía
+  aplicable, identidad) directamente sobre Sales Order / Purchase Order, respetando las diferencias
+  funcionales venta/compra (p. ej. el margen comercial no se traslada a compra) y sin dependencias artificiales
+  de Quotation. La maquinaria de captura hoy está acoplada a Quotation.
 
 ### Pendiente de entrega (no resolver aún, por indicación del usuario)
 - Versionamiento final y operaciones de publicación (push/PR/merge/release). Bump provisional v0.42.0.
+- Validaciones no ejecutadas: **Semgrep** (no instalado local) y **suite propia de acti_customs** (destructiva;
+  no correr en el site de referencia).
 
 ---
 

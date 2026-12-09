@@ -39,14 +39,22 @@ organización** y con **máxima reutilización** de las capacidades existentes. 
   (sin duplicar su botón propio).
 - Integra un catálogo externo (apps privadas) por el nuevo mecanismo de extensión y reutiliza el motor
   de margen genérico (fuente única del redondeo comercial). Regulariza la navegación de ADR-0027..0038 en mkdocs.
-- Requiere `bench migrate` (7 Custom Fields + campos de Proposal Settings / regla) y `bench build` (JS).
+- **Continuidad operativa a adquisición y compra** (ADR-0038 punto 5, **probada**): al ganar, cada
+  componente externo (`Proposal Required Item` sin alcance) genera una actividad operativa
+  «Aprovisionar — <item>» en el Project (ancla del requerimiento; `hours=0`, sin duplicar costo). La
+  identidad particular del componente vive en Proposal Required Item (DocType propio): `manufacturer`,
+  `manufacturer_part_no`, `supplier`, `description`, `source_item_row` (renglón de origen). `utils/purchasing.py`
+  convierte el requerimiento en **Material Request nativa (Purchase)** y de ahí en **Orden de Compra nativa**
+  (operador-triggered, sin auto-MR ni proceso paralelo), preservando identidad, **proveedor sugerido** y
+  **trazabilidad por renglón** (Project + enlace nativo `material_request_item` + marcador `[PRI:<fila>]`).
+  Respeta permisos nativos, valida estado/Project e **impide duplicados**. Continuidad a **facturación nativa**
+  (OV → Factura: cantidad/importe/descripción/referencia) y **bolsa de horas → Tasks → Timesheet**, probadas.
+- Requiere `bench migrate` (7 Custom Fields nativos + campos de Proposal Settings / reglas / Scope Item /
+  Proposal Required Item) y `bench build` (JS).
 
-> **Pendiente (siguiente etapa):** (a) **generación efectiva de requerimientos de adquisición** en el
-> proyecto al ganar (actividades de aprovisionamiento + Material Requests nativas desde los costos externos,
-> con la identidad) y su **facturación/trazabilidad** — hoy está cubierta la propagación de identidad
-> Quotation → OV → OC, no la generación de requerimientos; (b) **reutilización del configurador desde OV/OC**
-> sin Quotation previa (la maquinaria de captura hoy está acoplada a Quotation). La edición posterior de los
-> productos capturados se hace por la tabla nativa.
+> **Pendiente (siguiente etapa):** **reutilización del configurador desde OV/OC** sin Quotation previa (la
+> maquinaria de captura hoy está acoplada a Quotation). La edición posterior de los productos capturados se
+> hace por la tabla nativa.
 
 ### Added — Motivo de rechazo obligatorio + notificación al autor (ADR-0037)
 
