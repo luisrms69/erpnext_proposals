@@ -237,6 +237,7 @@ _SCOPE_GEN_FIELDS = (
 	"phase",
 	"default_designation",
 	"estimated_hours",
+	"quantity_mode",
 	"visible_in_proposal",
 	"is_internal_cost_task",
 	"planned_start_offset_days",
@@ -260,27 +261,64 @@ def _proposal_settings(company: str | None):
 def _configured_required_items(item_code: str, company: str | None) -> list:
 	"""Items requeridos configurados para un Item vendido, por el Proposal Settings de la Company
 	(ADR-0017, Fase 1 bis). Precedencia: reglas específicas de Item; si no hay, reglas de su Item Group; si
-	ninguna, vacío. No se mezclan ambos niveles. Solo PRECARGA (la propuesta manda después)."""
+	ninguna, vacío. No se mezclan ambos niveles. Solo PRECARGA (la propuesta manda después).
+
+	Devuelve dicts ``{item, quantity_mode, base_qty}`` (ADR-0038): el modo de cantidad y la cantidad base
+	viajan desde la regla para que la precarga calcule la cantidad del Item requerido (``_required_item_qty``).
+	Se conserva el primer match por Item requerido (dedup estable)."""
 	settings = _proposal_settings(company)
 	if not settings:
 		return []
+
+	def _rule_dict(r) -> dict:
+		return {
+			"item": r.required_item,
+			"quantity_mode": r.get("quantity_mode") or "fijo",
+			"base_qty": r.get("base_qty"),
+		}
+
 	rules = settings.get("required_item_rules") or []
 	item_rules = [
-		r.required_item
-		for r in rules
-		if r.source_type == "Item" and r.source == item_code and r.required_item
+		_rule_dict(r) for r in rules if r.source_type == "Item" and r.source == item_code and r.required_item
 	]
 	if item_rules:
-		return list(dict.fromkeys(item_rules))
+		return _dedup_required(item_rules)
 	group = frappe.db.get_value("Item", item_code, "item_group")
 	if not group:
 		return []
 	group_rules = [
-		r.required_item
+		_rule_dict(r)
 		for r in rules
 		if r.source_type == "Item Group" and r.source == group and r.required_item
 	]
-	return list(dict.fromkeys(group_rules))
+	return _dedup_required(group_rules)
+
+
+def _dedup_required(rows: list) -> list:
+	"""Dedup estable por Item requerido, conservando el primer match (y su modo/cantidad)."""
+	out, seen = [], set()
+	for row in rows:
+		if row["item"] in seen:
+			continue
+		seen.add(row["item"])
+		out.append(row)
+	return out
+
+
+def _required_item_qty(rule: dict, sold_line) -> float:
+	"""Cantidad del Item requerido a precargar según el modo (ADR-0038), evaluada en la precarga:
+
+	- ``fijo`` → cantidad base (1 si no se configuró; preserva el comportamiento histórico).
+	- ``proporcional`` → cantidad base por cantidad de la línea vendida que lo dispara.
+	- ``particular`` → 0 (la preventa captura la cantidad por propuesta).
+	"""
+	mode = rule.get("quantity_mode") or "fijo"
+	if mode == "particular":
+		return 0.0
+	base = flt(rule.get("base_qty")) or 1.0
+	if mode == "proporcional":
+		return base * flt(getattr(sold_line, "qty", 0) or 0)
+	return base
 
 
 def _operative_assignee_for_item(item_code: str | None, company: str | None) -> str | None:
@@ -587,10 +625,14 @@ def _autoload_required_items(doc) -> None:
 	for it in doc.get("items") or []:
 		if not it.item_code or it.item_code in prev_sold:
 			continue  # no es una línea vendida nueva → no precargar
-		for req in _configured_required_items(it.item_code, company):
+		for rule in _configured_required_items(it.item_code, company):
+			req = rule["item"]
 			if req in present_required or req in sold_now:
 				continue  # ya está como requerido, o ya es una línea vendida → no duplicar
-			doc.append("required_items", {"item": req, "qty": 1, "auto_generated": 1})
+			doc.append(
+				"required_items",
+				{"item": req, "qty": _required_item_qty(rule, it), "auto_generated": 1},
+			)
 			present_required.add(req)
 
 
@@ -620,10 +662,24 @@ def _source_rows(doc) -> list:
 	rows = []
 	for it in doc.get("items") or []:
 		if it.item_code:
-			rows.append({"source_type": "sold", "source_row": it.name, "item_code": it.item_code})
+			rows.append(
+				{
+					"source_type": "sold",
+					"source_row": it.name,
+					"item_code": it.item_code,
+					"qty": flt(it.qty) or 1.0,
+				}
+			)
 	for ri in doc.get("required_items") or []:
 		if ri.item:
-			rows.append({"source_type": "required", "source_row": ri.name, "item_code": ri.item})
+			rows.append(
+				{
+					"source_type": "required",
+					"source_row": ri.name,
+					"item_code": ri.item,
+					"qty": flt(ri.qty) or 1.0,
+				}
+			)
 	return rows
 
 
@@ -677,6 +733,23 @@ def _existing_scope_keys(doc) -> set:
 	return keys
 
 
+def _scaled_scope_hours(si, src: dict) -> float:
+	"""Horas de la actividad al sembrar el alcance, según el modo de cantidad del Scope Item (ADR-0038):
+
+	- ``fijo`` (default) → horas base tal cual (comportamiento histórico; ``qty`` NO multiplica).
+	- ``proporcional`` → horas base x cantidad de la línea origen que la dispara.
+	- ``particular`` → 0 (la preventa captura las horas por propuesta).
+
+	Defensivo: ``src`` sin ``qty`` (p. ej. caminos legacy) equivale a cantidad 1 → fijo."""
+	mode = (si.get("quantity_mode") if hasattr(si, "get") else getattr(si, "quantity_mode", None)) or "fijo"
+	if mode == "particular":
+		return 0.0
+	base = flt(si.estimated_hours)
+	if mode == "proporcional":
+		return base * (flt(src.get("qty")) or 1.0)
+	return base
+
+
 def _append_one_scope(doc, si, src: dict, existing: set, dep_codes: dict) -> int:
 	"""Materializa UNA fila de alcance (``si`` = Scope Item, dict/doc) para la ocurrencia ``src``, con la
 	identidad por fila origen ``(source_row, scope_item)`` (y compat legacy por item_code). Devuelve 1 si la
@@ -697,7 +770,7 @@ def _append_one_scope(doc, si, src: dict, existing: set, dep_codes: dict) -> int
 			"deliverable": si.deliverable,
 			"phase": si.phase,
 			"designation": si.default_designation,
-			"estimated_hours": si.estimated_hours,
+			"estimated_hours": _scaled_scope_hours(si, src),
 			# Valor inicial de include_in_proposal desde el catálogo (visible_in_proposal). Después es
 			# propiedad de la propuesta; el resync NO lo sobrescribe.
 			"include_in_proposal": 1 if si.visible_in_proposal else 0,
@@ -857,6 +930,7 @@ def _catalog_rows_for_items(item_codes: list) -> dict:
 			"phase",
 			"default_designation",
 			"estimated_hours",
+			"quantity_mode",
 			"is_internal_cost_task",
 			"visible_in_proposal",
 			"planned_start_offset_days",
@@ -882,6 +956,9 @@ def _catalog_rows_for_items(item_codes: list) -> dict:
 				"phase": si.phase,
 				"designation": si.default_designation,
 				"estimated_hours": si.estimated_hours,
+				# Modo de cantidad (ADR-0038): el resync recalcula las horas proporcionales desde el valor
+				# base por la cantidad vigente de la fila origen (ver bucle de aplicación).
+				"quantity_mode": si.get("quantity_mode") or "fijo",
 				"is_internal_cost_task": si.is_internal_cost_task or 0,
 				# Planeación PMO congelada — controlada por catálogo (refrescada en resync).
 				"planned_start_offset_days": si.planned_start_offset_days,
@@ -958,7 +1035,9 @@ def resync_scope_from_catalog(quotation_name: str, dimensions: str | None = None
 	if dims["scope"]:
 		item_codes = _source_item_codes(doc)
 		catalog = _catalog_rows_for_items(item_codes)
-		current_rows = {src["source_row"] for src in _source_rows(doc)}
+		src_rows = _source_rows(doc)
+		current_rows = {src["source_row"] for src in src_rows}
+		qty_by_row = {src["source_row"]: (flt(src.get("qty")) or 1.0) for src in src_rows}
 
 		kept = []
 		for row in list(doc.quotation_scope_items or []):
@@ -978,8 +1057,20 @@ def resync_scope_from_catalog(quotation_name: str, dimensions: str | None = None
 				continue
 			row_changed = False
 			for field in _CATALOG_CONTROLLED_FIELDS:
-				if row.get(field) != fields[field]:
-					row.set(field, fields[field])
+				if field == "estimated_hours":
+					# Escalamiento de horas (ADR-0038): fijo → base; proporcional → base x cantidad vigente de la
+					# fila origen (recálculo desde el valor base del catálogo); particular → NO se re-pulla
+					# (se conservan las horas capturadas por la preventa).
+					mode = fields.get("quantity_mode") or "fijo"
+					if mode == "particular":
+						continue
+					target = flt(fields["estimated_hours"])
+					if mode == "proporcional":
+						target = target * (qty_by_row.get(row.get("source_row")) or 1.0)
+				else:
+					target = fields[field]
+				if row.get(field) != target:
+					row.set(field, target)
 					row_changed = True
 			if row_changed:
 				updated += 1

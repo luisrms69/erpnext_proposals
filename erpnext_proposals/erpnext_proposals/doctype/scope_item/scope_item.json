@@ -12,6 +12,7 @@
   "phase",
   "section_effort",
   "estimated_hours",
+  "quantity_mode",
   "default_designation",
   "default_assignee",
   "section_items",
@@ -71,6 +72,14 @@
    "fieldtype": "Float",
    "label": "Estimated Hours",
    "description": "Horas base estándar de esta actividad. Se utilizan como punto de partida para el costeo y la planeación de la propuesta."
+  },
+  {
+   "fieldname": "quantity_mode",
+   "fieldtype": "Select",
+   "label": "Modo de cantidad",
+   "default": "fijo",
+   "options": "fijo\nproporcional\nparticular",
+   "description": "Escalamiento de las horas de esta actividad respecto a la cantidad de la línea que la dispara (ADR-0038): «fijo» = horas base tal cual (comportamiento histórico); «proporcional» = horas base x cantidad de la línea (p. ej. una configuración por equipo); «particular» = horas 0 al materializar (la preventa las captura por propuesta). Se evalúa al sembrar el alcance."
   },
   {
    "fieldname": "default_designation",

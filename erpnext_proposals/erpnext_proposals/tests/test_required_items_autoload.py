@@ -357,6 +357,86 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 		}
 		self.assertEqual(sources, ri_names, "cada ocurrencia materializa su scope con su propio source_row")
 
+	# ─────────────────── Modos de cantidad del Required Item (ADR-0038) ──────────────────
+
+	def _set_settings_modes(self, company, rules):
+		"""Como ``_set_settings`` pero cada regla es ``(source_type, source, required_item, quantity_mode,
+		base_qty)`` para probar los modos de cantidad del configurador (ADR-0038)."""
+		name = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
+		s = frappe.get_doc("Proposal Settings", name) if name else frappe.new_doc("Proposal Settings")
+		s.company = company
+		s.set("required_item_rules", [])
+		for source_type, source, required_item, mode, base in rules:
+			s.append(
+				"required_item_rules",
+				{
+					"source_type": source_type,
+					"source": source,
+					"required_item": required_item,
+					"quantity_mode": mode,
+					"base_qty": base,
+				},
+			)
+		s.flags.ignore_permissions = True
+		s.save(ignore_permissions=True)
+
+	def _make_quotation_qty(self, company, item_code, qty):
+		cc = self.cc_a if company == self.company_a else self.cc_b
+		doc = frappe.get_doc(
+			{
+				"doctype": "Quotation",
+				"quotation_to": "Customer",
+				"party_name": self.customer,
+				"proposal_group": "RIB-" + frappe.generate_hash(length=8),
+				"company": company,
+				"currency": "MXN",
+				"transaction_date": frappe.utils.today(),
+				"workflow_state": "Borrador",
+				"proposal_template": TEMPLATE,
+				"proposal_cost_center": cc,
+				"items": [
+					{
+						"item_code": item_code,
+						"item_name": item_code,
+						"qty": qty,
+						"rate": 1000,
+						"uom": "E48 - Servicio",
+					}
+				],
+			}
+		)
+		doc.insert(ignore_permissions=True, ignore_mandatory=True)
+		self.__class__._quotations.append(doc.name)
+		return doc
+
+	@staticmethod
+	def _required_qty_map(name):
+		return {r.item: r.qty for r in frappe.get_doc("Quotation", name).get("required_items")}
+
+	def test_30_mode_fijo_usa_base_qty(self):
+		# fijo con base 5 → precarga 5 sin importar la cantidad vendida (3).
+		self._set_settings_modes(self.company_a, [("Item", IT_SOLD, IT_REQ, "fijo", 5)])
+		q = self._make_quotation_qty(self.company_a, IT_SOLD, qty=3)
+		self.assertEqual(self._required_qty_map(q.name).get(IT_REQ), 5)
+
+	def test_31_mode_proporcional_escala_con_la_venta(self):
+		# proporcional con base 2 y 3 unidades vendidas → 6.
+		self._set_settings_modes(self.company_a, [("Item", IT_SOLD, IT_REQ, "proporcional", 2)])
+		q = self._make_quotation_qty(self.company_a, IT_SOLD, qty=3)
+		self.assertEqual(self._required_qty_map(q.name).get(IT_REQ), 6)
+
+	def test_32_mode_particular_precarga_cero(self):
+		# particular → precarga 0 (la preventa captura la cantidad por propuesta).
+		self._set_settings_modes(self.company_a, [("Item", IT_SOLD, IT_REQ, "particular", 9)])
+		q = self._make_quotation_qty(self.company_a, IT_SOLD, qty=3)
+		self.assertEqual(self._required_qty_map(q.name).get(IT_REQ), 0)
+
+	def test_33_sin_modo_preserva_comportamiento_historico(self):
+		# Regla sin modo/base (como las históricas) → fijo con base 1 (qty == 1), comportamiento previo.
+		self._set_settings(self.company_a, rules=[("Item", IT_SOLD, IT_REQ)])
+		q = self._make_quotation_qty(self.company_a, IT_SOLD, qty=4)
+		self.assertEqual(self._required_qty_map(q.name).get(IT_REQ), 1)
+
 
 if __name__ == "__main__":
 	unittest.main()
