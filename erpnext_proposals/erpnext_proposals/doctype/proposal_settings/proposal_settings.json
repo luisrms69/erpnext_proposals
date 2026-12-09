@@ -6,6 +6,8 @@
  "engine": "InnoDB",
  "field_order": [
   "company",
+  "commercial_section",
+  "commercial_root_item_group",
   "autoload_section",
   "required_item_rules",
   "operative_assignee_section",
@@ -42,6 +44,18 @@
    "options": "Company",
    "reqd": 1,
    "unique": 1
+  },
+  {
+   "fieldname": "commercial_section",
+   "fieldtype": "Section Break",
+   "label": "Catálogo comercial"
+  },
+  {
+   "description": "Item Group raíz desde el que el configurador comercial navega el catálogo de esta Company (ADR-0038). Define el punto de partida de la navegación por grupos nativos y el tope al subir la herencia del perfil de captura. Vacío = sin raíz configurada (la resolución de perfil cae al valor por defecto, Convencional).",
+   "fieldname": "commercial_root_item_group",
+   "fieldtype": "Link",
+   "label": "Item Group raíz del catálogo",
+   "options": "Item Group"
   },
   {
    "fieldname": "autoload_section",
