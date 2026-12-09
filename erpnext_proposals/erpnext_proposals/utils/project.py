@@ -452,6 +452,47 @@ def operative_occurrences(quotation) -> list:
 	return out
 
 
+def procurement_occurrences(quotation) -> list:
+	"""Actividades de **APROVISIONAMIENTO** (ADR-0038, punto 5) que Proposals genera en el Project al ganar:
+	cada **componente externo** (``Proposal Required Item``) sin alcance ejecutable propio produce **una**
+	actividad operativa «Aprovisionar — <item>». Es el **ancla operativa del requerimiento de adquisición**
+	del que procede la compra **NATIVA** (Buying) — **no** crea Material Requests, **no** toca PMO, **no** suma
+	costo (``hours=0``: el costo del componente ya se cuenta **una sola vez** como costo externo en la
+	rentabilidad). Está **separada** de ``operative_occurrences`` (que alimenta la evaluación económica) para
+	no interferir con ella: el aprovisionamiento es solo seguimiento operativo.
+
+	La adquisición de los **productos VENDIDOS** NO pasa por aquí: su continuidad es la cadena nativa
+	Quotation -> Orden de Venta -> Orden de Compra (identidad preservada, ``utils/purchase_order.py``);
+	duplicar una Task de compra para ellos generaría un requerimiento redundante. Devuelve
+	``[{source_row, item_code, subject, qty, uom}]`` -- una ocurrencia por fila de Required Item (independencia
+	por ocurrencia, Tema 1: dos componentes del mismo Item maestro son filas distintas)."""
+	# Un Required Item con alcance EJECUTABLE ya está representado por Tasks de ejecución (no es un simple
+	# componente a comprar) → no genera «Aprovisionar». Se detecta por source_row (identidad por ocurrencia) y
+	# también por item_code (robustez ante snapshots legacy con source_row vacío, que agrupan por item_code).
+	exec_scope = [
+		r
+		for r in (quotation.get("quotation_scope_items") or [])
+		if r.include_in_proposal or r.is_internal_cost_task
+	]
+	scope_source_rows = {r.source_row for r in exec_scope if r.source_row}
+	scope_item_codes = {r.item_code for r in exec_scope if r.item_code}
+	out = []
+	for ri in quotation.get("required_items") or []:
+		if not ri.item or ri.name in scope_source_rows or ri.item in scope_item_codes:
+			continue
+		item_name = frappe.db.get_value("Item", ri.item, "item_name") or ri.item
+		out.append(
+			{
+				"source_row": ri.name,
+				"item_code": ri.item,
+				"subject": _("Aprovisionar") + f" — {item_name}",
+				"qty": ri.qty,
+				"uom": ri.uom,
+			}
+		)
+	return out
+
+
 def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	"""Materializa el programa sobre un Project **ya resuelto**: una Task padre (`is_group=1`) por cada
 	**ocurrencia de Item contratada**, con sus Scope Items ejecutables como Tasks hijas; si una ocurrencia
@@ -658,6 +699,48 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 			op_task.name,
 			_operative_assignee_for_item(act["item_code"], quotation.company),
 			context=f"operativa item={act['item_code']}",
+		)
+
+	# ── Actividades de APROVISIONAMIENTO de componentes externos (ADR-0038, punto 5) ──
+	# Cada Proposal Required Item sin alcance ejecutable → «Aprovisionar — <item>» (is_group=0), ancla
+	# operativa del requerimiento de adquisición; de aquí procede la compra NATIVA (Buying), SIN auto-MR y
+	# SIN tocar PMO. hours=0 (el costo del componente ya se cuenta una vez en rentabilidad → sin duplicidad).
+	# Trazabilidad: source_quotation + source_quotation_item_row (= fila del Required Item) + cantidad/uom en la
+	# descripción. Idempotente por (project, source_quotation_item_row, is_group=0); el namespace de source_row
+	# de los Required Items es distinto del de las líneas vendidas, así que NO colisiona con «Entregar».
+	for act in procurement_occurrences(quotation):
+		source_row = act["source_row"]
+		parent = _item_parent_task(source_row, act["item_code"])
+		if frappe.db.get_value(
+			"Task",
+			{"project": project.name, "source_quotation_item_row": source_row, "is_group": 0},
+			"name",
+		):
+			counters["tasks_skipped"] += 1
+			continue
+		from erpnext_proposals.erpnext_proposals.utils.quotation import _operative_assignee_for_item
+
+		proc_task = frappe.get_doc(
+			{
+				"doctype": "Task",
+				"subject": act["subject"],
+				"project": project.name,
+				"parent_task": parent,
+				"is_group": 0,
+				"expected_time": 0,
+				"exp_start_date": project.get("expected_start_date") or None,
+				"description": _("Cantidad a adquirir: {0} {1}").format(act["qty"], act["uom"] or ""),
+				"status": "Open",
+				"source_quotation": quotation.name,
+				"source_quotation_item_row": source_row,
+			}
+		)
+		proc_task.insert(ignore_permissions=True)
+		counters["tasks_created"] += 1
+		_assign_task_to_user(
+			proc_task.name,
+			_operative_assignee_for_item(act["item_code"], quotation.company),
+			context=f"aprovisionamiento item={act['item_code']}",
 		)
 
 	# ── 2º paso idempotente: dependencias nativas (Task.depends_on / Task Depends On) ──
