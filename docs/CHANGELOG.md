@@ -2,6 +2,16 @@
 
 ## [No liberado]
 
+### Docs — ADR-0038 Configurador comercial integral (arquitectura funcional)
+
+Documento de arquitectura **funcional** (Aceptada) del configurador comercial, **genérico e independiente
+de cualquier organización**: navegación por Item Groups, raíz comercial por Company, 5 perfiles de captura
+resueltos por Item/Item Group (perfil ≠ comportamiento económico), captura en tabla nativa + diálogos +
+integración de catálogo externo por extensión, cantidades fijo/proporcional/particular, costos «un costo,
+un origen», bolsas con horas comercializadas ≠ ejecución (seguimiento por Timesheets), y continuidad a
+OV/OC como requisito pendiente de diseño. Regulariza la navegación de ADR-0027..0038 en mkdocs. Sin
+cambios de código.
+
 ### Added — Motivo de rechazo obligatorio + notificación al autor (ADR-0037)
 
 Al **Rechazar** una propuesta (y «Rechazar por Cliente») el aprobador **captura el motivo de forma
