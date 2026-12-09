@@ -168,6 +168,8 @@ class TestProcurementContinuity(unittest.TestCase):
 			_safe(lambda n=n: _cancel_delete("Quotation", n))
 		if frappe.db.exists("Scope Item", SCOPE):
 			_safe(lambda: frappe.delete_doc("Scope Item", SCOPE, force=True, ignore_permissions=True))
+		for n in _by_type("User"):
+			_safe(lambda n=n: frappe.delete_doc("User", n, force=True, ignore_permissions=True))
 		cleanup_fiscal_year(getattr(cls, "_fy", None))
 		frappe.db.commit()  # nosemgrep — limpieza de fixtures de test
 		super().tearDownClass()
@@ -422,6 +424,29 @@ class TestProcurementContinuity(unittest.TestCase):
 		# Segunda ejecución: el componente ya tiene MR vigente → no duplica.
 		with self.assertRaises(frappe.ValidationError):
 			make_material_request(q.name)
+
+	def test_make_mr_respeta_permisos_nativos(self):
+		# Un usuario sin permisos sobre los documentos no puede generar el requerimiento (control nativo,
+		# sin bypass): check_permission / has_permission lanzan PermissionError.
+		q = self._base_quotation(
+			items=[{"item_code": SOLD, "item_name": SOLD, "qty": 1, "rate": 1000, "uom": self.uom}],
+			required=[{"item": EXT, "qty": 1, "uom": self.uom}],
+		)
+		q = self._win(q)
+		res = create_project_from_quotation(q.name)
+		self.__class__._docs.insert(0, ("Project", res["project"]))
+		email = "_sop_sin_permisos@example.com"
+		if not frappe.db.exists("User", email):
+			frappe.get_doc({"doctype": "User", "email": email, "first_name": "SOP", "roles": []}).insert(
+				ignore_permissions=True
+			)
+		self.__class__._docs.append(("User", email))
+		frappe.set_user(email)
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				make_material_request(q.name)
+		finally:
+			frappe.set_user("Administrator")
 
 
 def re_pri(text):
