@@ -54,13 +54,16 @@ Tests nuevos: `test_configurator.py` (11), `test_capture.py` (6), continuidad `t
   sugerido aplicado, trazabilidad por renglón, permisos nativos, idempotente); facturación OV→Factura; bolsa
   de horas → Tasks → Timesheet.
 - Pruebas: mismo Item maestro independiente, versionamiento preserva identidad, multimoneda, MR→OC, seguridad.
-- Migrate en site de pruebas y de referencia funcional; `bench build`. Suite completa **963 OK**.
+- **Punto 6 — reutilización desde OV/OC sin Quotation previa (COMPLETO, probado):** captura
+  document-agnostic — `add_to_sales_order` (venta: margen bruto + identidad en CF del Sales Order Item) y
+  `add_to_purchase_order` (compra: costo sin margen + identidad en campos nativos). Navegación/perfiles/motor
+  económico reutilizados solo donde aplican; sin dependencias de Quotation. Botones del configurador en los
+  formularios de OV y OC (`sop_configurator.js`).
+- Migrate en site de pruebas y de referencia funcional; `bench build`. Suite completa **966 OK**.
 
-### Pendiente (punto 6 — NO implementado todavía)
-- **Reutilización del configurador desde OV/OC** sin Quotation previa: operar la captura (perfiles, economía
-  aplicable, identidad) directamente sobre Sales Order / Purchase Order, respetando las diferencias
-  funcionales venta/compra (p. ej. el margen comercial no se traslada a compra) y sin dependencias artificiales
-  de Quotation. La maquinaria de captura hoy está acoplada a Quotation.
+### ADR-0038 — implementación integral COMPLETA (pendiente solo QA por GUI y entrega)
+Todos los puntos del ADR-0038 implementados y probados. Resta: QA funcional por GUI (usuario) y el ciclo de
+entrega (versionamiento final + publicación), ambos fuera del alcance de esta etapa.
 
 ### Pendiente de entrega (no resolver aún, por indicación del usuario)
 - Versionamiento final y operaciones de publicación (push/PR/merge/release). Bump provisional v0.42.0.

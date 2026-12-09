@@ -49,12 +49,16 @@ organización** y con **máxima reutilización** de las capacidades existentes. 
   **trazabilidad por renglón** (Project + enlace nativo `material_request_item` + marcador `[PRI:<fila>]`).
   Respeta permisos nativos, valida estado/Project e **impide duplicados**. Continuidad a **facturación nativa**
   (OV → Factura: cantidad/importe/descripción/referencia) y **bolsa de horas → Tasks → Timesheet**, probadas.
+- **Reutilización desde Orden de Venta y Orden de Compra sin Quotation previa** (ADR-0038 punto 6,
+  **probado**): la captura es document-agnostic. `add_to_sales_order` aplica la semántica de **venta**
+  (precio por margen bruto + identidad particular en los CF `proposal_manufacturer`/`proposal_manufacturer_part_no`
+  del Sales Order Item); `add_to_purchase_order` aplica la semántica de **compra** (precio = costo, **sin
+  margen comercial** — concepto de venta que no corresponde a compra; identidad en los campos **nativos**
+  `manufacturer`/`manufacturer_part_no`). Reutiliza navegación/perfiles y el motor económico solo donde
+  aplica, sin dependencias de Quotation ni duplicar su motor económico/alcance. Botones del configurador en
+  los formularios de OV y OC (`public/js/sop_configurator.js`).
 - Requiere `bench migrate` (7 Custom Fields nativos + campos de Proposal Settings / reglas / Scope Item /
   Proposal Required Item) y `bench build` (JS).
-
-> **Pendiente (siguiente etapa):** **reutilización del configurador desde OV/OC** sin Quotation previa (la
-> maquinaria de captura hoy está acoplada a Quotation). La edición posterior de los productos capturados se
-> hace por la tabla nativa.
 
 ### Added — Motivo de rechazo obligatorio + notificación al autor (ADR-0037)
 
