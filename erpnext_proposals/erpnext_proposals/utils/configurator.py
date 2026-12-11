@@ -87,26 +87,40 @@ def commercial_root_item_group(company: str | None) -> str | None:
 	return frappe.db.get_value("Proposal Settings", company, "commercial_root_item_group") or None
 
 
+@frappe.whitelist()
+def templates_for_item(item_code: str | None = None) -> list[str]:
+	"""Proposal Templates que declaran ``item_code`` en su tabla de productos por defecto (``template_items``,
+	ADR-0038). Permite auto-seleccionar la plantilla al incorporar un producto: **única** → el cliente la
+	aplica; **varias** → el vendedor elige. Solo lectura; NO impone ni sobrescribe la plantilla (eso lo
+	decide el cliente, que nunca pisa una plantilla ya elegida)."""
+	if not item_code:
+		return []
+	rows = frappe.get_all(
+		"Proposal Template Item",
+		filters={"item": item_code, "parenttype": "Proposal Template"},
+		fields=["parent"],
+		distinct=True,
+	)
+	return sorted({r.parent for r in rows})
+
+
 # --- Resolución del perfil de captura --------------------------------------------------------
 def resolve_capture_profile(
 	item_code: str | None = None,
 	item_group: str | None = None,
 	company: str | None = None,
 ) -> str:
-	"""Perfil de captura de una línea comercial, por herencia:
+	"""Perfil de captura de una línea comercial, resuelto EXCLUSIVAMENTE por **Item Group** (punto 11):
 
-	    ``Item.proposal_capture_profile``
-	      → ``Item Group.proposal_capture_profile`` (subiendo por los ancestros hasta la raíz comercial)
+	    ``Item Group.proposal_capture_profile`` (subiendo por los ancestros hasta la raíz comercial)
 	      → Convencional (default)
 
-	Tolerante a metadata no migrada: si el campo aún no existe, devuelve Convencional (compat hacia
-	atrás: toda línea se comporta como convencional mientras no se configuren perfiles)."""
-	if item_code:
-		profile = _profile_of("Item", item_code)
-		if profile:
-			return profile
-		if not item_group:
-			item_group = frappe.db.get_value("Item", item_code, "item_group")
+	El perfil YA NO se configura ni se resuelve por Item individual: la configuración vive solo en la
+	familia (Item Group) y se hereda desde los nodos superiores de la jerarquía. ``item_code`` se usa solo
+	para derivar su Item Group. Tolerante a metadata no migrada: si el campo aún no existe, devuelve
+	Convencional (toda línea se comporta como convencional mientras no se configuren perfiles)."""
+	if item_code and not item_group:
+		item_group = frappe.db.get_value("Item", item_code, "item_group")
 
 	if item_group:
 		profile = _profile_up_item_group_tree(item_group, company)
@@ -114,16 +128,6 @@ def resolve_capture_profile(
 			return profile
 
 	return DEFAULT_CAPTURE_PROFILE
-
-
-def _profile_of(doctype: str, name: str | None) -> str | None:
-	"""Perfil declarado directamente en un documento (Item o Item Group), o ``None``."""
-	if not name:
-		return None
-	meta = frappe.get_meta(doctype)
-	if not meta.has_field(CAPTURE_PROFILE_FIELD):
-		return None
-	return frappe.db.get_value(doctype, name, CAPTURE_PROFILE_FIELD) or None
 
 
 def _profile_up_item_group_tree(item_group: str, company: str | None) -> str | None:

@@ -509,6 +509,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		default_interval=None,
 		default_count=None,
 		default_commitment=None,
+		skip_validate=False,
 	):
 		name = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
 		s = frappe.get_doc("Proposal Settings", name) if name else frappe.new_doc("Proposal Settings")
@@ -534,6 +535,12 @@ class TestEconomicCalendar(unittest.TestCase):
 		s.default_billing_interval_count = int(default_count or 0)
 		s.default_commitment_months = int(default_commitment or 0)
 		s.flags.ignore_permissions = True
+		if skip_validate:
+			# Inyección deliberada de un estado que la validación de coherencia (capa de configuración)
+			# impide a propósito —p. ej. un recurrente SIN periodicidad—, para seguir ejercitando el
+			# fail-closed del MOTOR aguas abajo. Exclusivo de este montaje de prueba; NO debilita la
+			# validación de producción (solo evita que corte el escenario antes de llegar al motor).
+			s.flags.ignore_validate = True
 		s.save(ignore_permissions=True)
 
 	def _make_quotation(self, company, sold, term=None, scope_rows=None, rate=1000):
@@ -1516,9 +1523,17 @@ class TestEconomicCalendar(unittest.TestCase):
 			self.assertEqual(ev["totals"]["revenue"], 1000.0)
 
 	def test_33_invalid_recurrence_errors(self):
-		# Cadencia recurrente inválida → error explícito (no fallback a mensual).
-		for interval, cnt in [("Month", 0), ("Month", -2), (None, 1)]:  # count 0/neg, intervalo vacío
-			self._set_econ(self.company_a, rules=[("Item", IT_REC, "recurring", interval, cnt)])
+		# Cadencia recurrente inválida → error explícito del MOTOR (no fallback a mensual). El intervalo vacío
+		# `(None, 1)` ahora lo impide la validación de coherencia al GUARDAR Proposal Settings (capa de
+		# configuración); para seguir cubriendo el fail-closed del MOTOR se inyecta ese estado con
+		# `skip_validate` (solo montaje de prueba; la validación de producción no se toca).
+		cases = [("Month", 0, False), ("Month", -2, False), (None, 1, True)]  # count 0/neg; intervalo vacío
+		for interval, cnt, skip in cases:
+			self._set_econ(
+				self.company_a,
+				rules=[("Item", IT_REC, "recurring", interval, cnt)],
+				skip_validate=skip,
+			)
 			q = self._make_quotation(self.company_a, sold=[IT_REC], term=12)
 			with self.assertRaises(EconomicEvaluationError):
 				get_economic_evaluation(q.name)

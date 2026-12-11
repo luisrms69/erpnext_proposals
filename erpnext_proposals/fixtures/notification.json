@@ -15,6 +15,7 @@
   "subject": "Propuesta rechazada: {{ doc.name }}",
   "recipients": [
    {
+    "cc": "{{ frappe.db.get_value('User', doc.owner, 'email') }}",
     "doctype": "Notification Recipient",
     "receiver_by_document_field": "owner"
    }

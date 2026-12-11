@@ -71,6 +71,16 @@ class TestConfiguratorFromSalesAndPurchase(unittest.TestCase):
 				}
 			).insert(ignore_permissions=True)
 		frappe.db.set_value("Item", PROD, "proposal_economic_behavior", "one_time")
+		# CC válido y RESOLUBLE para la OV directa: se declara `cls.cc` como Item Default de VENTA del propio
+		# item de prueba, de modo que la resolución NATIVA de ERPNext (get_default_cost_center) lo entregue a
+		# las líneas de venta capturadas. Es dato de prueba del propio test (no toca metadata de la app).
+		_item = frappe.get_doc("Item", PROD)
+		if not any(
+			d.company == cls.company and d.get("selling_cost_center")
+			for d in (_item.get("item_defaults") or [])
+		):
+			_item.append("item_defaults", {"company": cls.company, "selling_cost_center": cls.cc})
+			_item.save(ignore_permissions=True)
 		frappe.db.commit()  # nosemgrep — fixtures de test
 
 	@classmethod
@@ -103,6 +113,7 @@ class TestConfiguratorFromSalesAndPurchase(unittest.TestCase):
 						"qty": 1,
 						"rate": 1,
 						"uom": self.uom,
+						"cost_center": self.cc,  # renglón inicial creado por la prueba: CC explícito
 						"delivery_date": frappe.utils.today(),
 					}
 				],
@@ -130,6 +141,11 @@ class TestConfiguratorFromSalesAndPurchase(unittest.TestCase):
 		self.assertTrue(added, "precio por margen bruto aplicado en la OV")
 		self.assertEqual(added[0].proposal_manufacturer, MFR, "identidad particular en la OV (CF)")
 		self.assertEqual(added[0].proposal_manufacturer_part_no, "SO-1")
+		# Fallo 5 (etapa 2): el renglón incorporado por `_capture_sold_line` recibe AUTOMÁTICAMENTE el CC
+		# resuelto por la vía nativa (OV directa, sin Quotation) → permite guardar sin relajar la obligatoriedad.
+		self.assertEqual(
+			added[0].cost_center, self.cc, "CC auto-asignado al renglón capturado en la OV directa"
+		)
 
 	def test_purchase_order_sin_quotation_sin_margen(self):
 		# Orden de Compra creada directamente (sin Quotation) + captura de COMPRA: costo sin margen + identidad nativa.

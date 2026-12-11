@@ -51,7 +51,10 @@ def _item(code: str, group: str, profile: str | None, uom: str) -> None:
 				"is_stock_item": 0,
 			}
 		).insert(ignore_permissions=True)
-	frappe.db.set_value("Item", code, cfg.CAPTURE_PROFILE_FIELD, profile)
+	# Punto 11: el perfil ya NO se resuelve por Item; el campo puede no existir. Se fija solo si existe
+	# (para poder demostrar que un valor individual se IGNORA mientras el campo siga presente).
+	if frappe.get_meta("Item").has_field(cfg.CAPTURE_PROFILE_FIELD):
+		frappe.db.set_value("Item", code, cfg.CAPTURE_PROFILE_FIELD, profile)
 
 
 class TestConfiguratorPricing(unittest.TestCase):
@@ -100,8 +103,16 @@ class TestConfiguratorProfileResolution(unittest.TestCase):
 		_item(ITEM_OWN, LEAF, cfg.PROFILE_SERVICE, cls.uom)
 		frappe.db.commit()  # nosemgrep — fixtures de test
 
-	def test_item_con_perfil_propio_gana(self):
-		self.assertEqual(cfg.resolve_capture_profile(item_code=ITEM_OWN), cfg.PROFILE_SERVICE)
+	def test_perfil_individual_de_item_se_ignora(self):
+		# Punto 11: la resolución es EXCLUSIVAMENTE por Item Group. ITEM_OWN tiene un valor individual
+		# (SERVICE) que debe IGNORARSE; resuelve por su FAMILIA igual que ITEM_PLAIN (ambos en LEAF).
+		self.assertEqual(
+			cfg.resolve_capture_profile(item_code=ITEM_OWN, company=None),
+			cfg.resolve_capture_profile(item_code=ITEM_PLAIN, company=None),
+		)
+		self.assertNotEqual(
+			cfg.resolve_capture_profile(item_code=ITEM_OWN, company=None), cfg.PROFILE_SERVICE
+		)
 
 	def test_hereda_de_ancestro_item_group(self):
 		# Mid declara "producto"; el Item en Leaf (sin perfil) lo hereda subiendo Leaf→Mid.

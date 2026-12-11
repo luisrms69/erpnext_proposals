@@ -275,7 +275,7 @@ def _cadence_label(interval: str | None, count: int | None) -> str:
 	return name if c == 1 else f"Cada {c} {plural}"
 
 
-def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0):
+def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0, default_duration_days: int = 0):
 	"""Detalle de esfuerzo por Quotation Scope Item + labor total atribuible por item_code.
 
 	Devuelve ``(effort_rows, labor_by_item, labor_by_month, hours_by_month)``. Reusa la misma regla de
@@ -300,6 +300,12 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0):
 		offset = _parse_offset_days(row.get("planned_start_offset_days"))
 		dur = cint(row.get("planned_duration_days"))
 		milestone = 1 if row.get("is_milestone") else 0
+		# Opción A (punto 14): si la actividad NO tiene cronograma definido (sin offset, sin duración, no
+		# hito), se distribuye UNIFORMEMENTE sobre la duración de la propuesta reusando la MISMA regla única
+		# (`_distribute_over_months`). No usa ni exige los campos legacy de cronograma (si hay cronograma
+		# definido, se respeta sin cambios). Conserva horas y costo totales: el reparto preserva el total.
+		if not milestone and dur <= 0 and offset == 0 and default_duration_days > 0:
+			dur = default_duration_days
 		# Sensibilidad de duración: reescalado temporal in-memory. El offset SIEMPRE escala; la duración solo
 		# escala si es positiva y la actividad no es un hito (piso 1 día). Horas y costo NO se tocan → las
 		# invariantes de total quedan garantizadas por `_distribute_over_months` (conserva el total).
@@ -583,7 +589,9 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 	currency = base_currency
 	txn = doc.get("transaction_date")
 
-	effort_rows, labor_by_item, labor_by_month, hours_by_month = _scope_effort(doc, is_frozen, scope_scale)
+	effort_rows, labor_by_item, labor_by_month, hours_by_month = _scope_effort(
+		doc, is_frozen, scope_scale, default_duration_days=max(0, cint(term)) * DAYS_PER_MONTH
+	)
 	max_labor_month = max(labor_by_month) if labor_by_month else 0
 
 	def _scenario_commitment(commitment: int) -> int:

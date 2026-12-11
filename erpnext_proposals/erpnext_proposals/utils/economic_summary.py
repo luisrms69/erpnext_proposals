@@ -63,28 +63,55 @@ def build_economic_summary(quotation_name: str) -> dict:
 	def _pct(part, whole):
 		return (part / whole * 100.0) if whole else 0.0
 
-	# Criterio A (anti-distorsión): una línea vendida es "servicios profesionales" si su MANO DE OBRA
-	# DOMINA su costo externo (labor_cost_línea > external_línea). Así un producto (licencia/equipo) con
-	# mano de obra ACCESORIA —donde el costo externo domina— NO cuenta como servicio y no distorsiona el
-	# precio/hora. Ingreso y horas de servicios se restringen a esas líneas (numerador y denominador
-	# consistentes).
-	labor_bi = _by_item_labor(d["labor_rows"])
+	# Mano de obra: separa ESPECIALISTAS (facturable) de SOPORTE INTERNO (PMO y demás actividades internas,
+	# `is_internal_cost_task`). Reutiliza las filas del motor (una sola fuente de verdad); no recalcula costos.
+	spec_cost = supp_cost = supp_hours = 0.0
+	spec_missing = (
+		0  # filas facturables con horas pero SIN tarifa laboral → costo de especialistas incompleto
+	)
+	billable_hours_by_item: dict = {}
+	billable_cost_by_item: dict = {}
+	for r in d["labor_rows"]:
+		h = flt(r.get("hours"))
+		c = flt(r.get("cost"))
+		if r.get("is_internal_cost_task"):
+			supp_cost += c
+			supp_hours += h
+		else:
+			spec_cost += c
+			code = r.get("item_code") or ""
+			if code:
+				billable_hours_by_item[code] = billable_hours_by_item.get(code, 0.0) + h
+				billable_cost_by_item[code] = billable_cost_by_item.get(code, 0.0) + c
+			if h > 0 and r.get("notes") in ("sin_datos", "sin_designation", "sin_costing_rate"):
+				spec_missing += 1
+
+	# Punto 4: precio promedio por HORA COMERCIALIZADA = ingreso ÷ horas de los servicios VENDIDOS, usando
+	# EXCLUSIVAMENTE las horas facturables de especialistas. No depende de que exista tarifa de costo y
+	# EXCLUYE PMO y demás soporte interno.
+	# Criterio A (anti-distorsión) — preservado del diseño aprobado: una línea vendida es "servicios
+	# profesionales" solo si tiene horas facturables de especialistas Y su costo laboral NO es dominado por
+	# el costo externo de la línea. Un producto (licencia/equipo) con mano de obra ACCESORIA —donde el
+	# externo domina— NO cuenta como servicio y no distorsiona el precio/hora. Un servicio con horas pero sin
+	# tarifa de costo (lc=0, ext=0) SÍ cuenta (no depende de la tarifa; su labor no es dominada por externo).
 	ext_bi = _by_item_external_sold(d["item_cost_rows"])
 	quotation = frappe.get_doc("Quotation", quotation_name)
 	services_revenue = 0.0
 	services_hours = 0.0
 	for line in quotation.get("items") or []:
 		code = line.item_code or ""
-		lc = flt(labor_bi.get(code, {}).get("cost"))
-		lh = flt(labor_bi.get(code, {}).get("hours"))
-		ext = flt(ext_bi.get(code))
-		if lc > 0 and lc > ext:  # mano de obra domina → servicio
+		bh = flt(billable_hours_by_item.get(code, 0.0))
+		if bh > 0 and flt(billable_cost_by_item.get(code, 0.0)) >= flt(ext_bi.get(code, 0.0)):
 			services_revenue += flt(line.net_amount)
-			services_hours += lh
+			services_hours += bh
 
-	total_hours = flt(t["labor_hours"])
-	costo_hora = (labor_cost / total_hours) if total_hours > 0 else None
+	total_hours = flt(t["labor_hours"])  # ejecución total (especialistas + soporte)
 	precio_hora = (services_revenue / services_hours) if services_hours > 0 else None
+	costo_hora_ejec = (labor_cost / total_hours) if total_hours > 0 else None
+	# Promedios por hora por categoría: especialistas sobre horas comercializadas (0 legítimo si hay horas
+	# pero falta tarifa), soporte sobre sus propias horas.
+	costo_hora_esp = (spec_cost / services_hours) if services_hours > 0 else None
+	costo_hora_sop = (supp_cost / supp_hours) if supp_hours > 0 else None
 
 	return {
 		"permitted": True,
@@ -101,9 +128,26 @@ def build_economic_summary(quotation_name: str) -> dict:
 			"total": total_cost,
 		},
 		"servicios": {
+			# Comercial (facturable)
+			"horas_comercializadas": services_hours,
+			"precio_promedio_hora_comercializada": precio_hora,  # None → sin horas facturables
+			"costo_promedio_hora_especialistas": costo_hora_esp,  # 0 si hay horas pero falta tarifa
+			# Soporte (no facturable) — PMO y demás actividades internas
+			"horas_soporte": supp_hours,
+			"costo_promedio_hora_soporte": costo_hora_sop,
+			# Totales de ejecución (especialistas + soporte) — sección propia; el costo TOTAL incluye soporte
+			"costo_mano_obra_especialistas": spec_cost,
+			"costo_mano_obra_soporte": supp_cost,
+			"horas_totales_ejecucion": total_hours,
+			"costo_total_mano_obra": labor_cost,
+			"costo_promedio_hora_ejecucion": costo_hora_ejec,  # None → sin horas
+			# El costo de especialistas puede estar INCOMPLETO si faltan tarifas laborales (no definitivo).
+			"costo_especialistas_incompleto": bool(spec_missing),
+			"actividades_sin_tarifa": spec_missing,
+			# Compatibilidad (claves previas)
 			"horas_estimadas": total_hours,
-			"costo_promedio_hora": costo_hora,  # None → "no aplicable" (sin horas)
-			"precio_promedio_hora": precio_hora,  # None → "no aplicable" (sin horas de servicios)
+			"costo_promedio_hora": costo_hora_ejec,
+			"precio_promedio_hora": precio_hora,
 			"servicios_horas": services_hours,
 			"servicios_ingreso": services_revenue,
 		},

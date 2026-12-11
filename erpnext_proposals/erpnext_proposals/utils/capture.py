@@ -124,6 +124,25 @@ def _capture_sold_line(doc, ln: dict, common: dict, base_currency: str | None, f
 	_set_if_field(row, "proposal_manufacturer_part_no", ln.get("part_no"))
 	if freeze and cost > 0 and row.meta.has_field("proposal_frozen_cost_rate"):
 		_freeze_captured_cost(row, cost, doc.get("currency"), base_currency, doc.get("transaction_date"))
+	# Orden de Venta creada DIRECTAMENTE (sin Quotation): el ítem de venta tiene `cost_center` obligatorio
+	# (guard de la app) y, al no provenir de una Quotation, nadie lo rellena. Fill-if-empty reutilizando la
+	# resolución NATIVA de ERPNext (Item→Grupo→Marca→Company) —el mismo mecanismo que la OV usaría al teclear
+	# el ítem—, sin tocar el resolutor del punto 3 ni su precedencia. NO aplica a Quotation (su CC vive en el
+	# header `proposal_cost_center`) ni al mapeo nativo Quotation→OV; respeta un CC ya asignado; no relaja la
+	# obligatoriedad (si no resuelve, el campo sigue vacío y el guard bloquea).
+	if doc.doctype == "Sales Order" and row.meta.has_field("cost_center") and not row.get("cost_center"):
+		from erpnext.stock.get_item_details import get_default_cost_center
+
+		cc = get_default_cost_center(
+			frappe._dict(
+				item_code=ln["item_code"],
+				company=doc.get("company"),
+				customer=doc.get("customer"),
+			),
+			company=doc.get("company"),
+		)
+		if cc:
+			row.cost_center = cc
 	return row, ((row, ln["description"]) if ln.get("description") else None)
 
 

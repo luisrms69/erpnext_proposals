@@ -88,6 +88,10 @@ def on_quotation_validate(doc, method=None):
 	_default_financing(doc)
 	# Banderas de alcance: una fila no puede ser vendible E interna a la vez.
 	_validate_internal_cost_flags(doc)
+	# Punto 13 (backstop de servidor): en cada BOLSA DE HORAS, las horas asignadas a perfiles profesionales
+	# no pueden superar las horas comercializadas. Corre ANTES de los early-returns de generación de alcance
+	# para aplicar en cualquier guardado/edición. Complementa (no reemplaza) la validación del configurador.
+	_validate_hours_bundle_allocation(doc)
 	# Print Format comercial: al aplicar/cambiar la plantilla (o si el override está vacío), poblar
 	# `proposal_print_format` con el formato de la Proposal Template. Luego validar (Caso F).
 	from erpnext_proposals.erpnext_proposals.utils.print_format import (
@@ -171,6 +175,68 @@ def _validate_internal_cost_flags(doc) -> None:
 					"'Tarea interna de costo' a la vez. Una actividad es vendible o interna, no ambas."
 				).format(row.title or row.code or row.scope_item)
 			)
+
+
+def _bolsa_hours_map(doc) -> dict:
+	"""Para cada BOLSA DE HORAS del documento: ``{item_code: {"com": horas comercializadas (qty de la
+	línea), "asg": horas asignadas a PERFILES profesionales}}``. Excluye PMO y demás actividades internas de
+	soporte (``is_internal_cost_task``). ``{}`` si no hay bolsas."""
+	from erpnext_proposals.erpnext_proposals.utils import configurator as cfg
+
+	company = doc.get("company")
+	com: dict = {}
+	for it in doc.get("items") or []:
+		if cfg.resolve_capture_profile(item_code=it.item_code, company=company) == cfg.PROFILE_HOURS:
+			com[it.item_code] = com.get(it.item_code, 0.0) + flt(it.qty)
+	if not com:
+		return {}
+	asg = dict.fromkeys(com, 0.0)
+	for s in doc.get("quotation_scope_items") or []:
+		if s.get("is_internal_cost_task"):
+			continue
+		if s.item_code in com:
+			asg[s.item_code] += flt(s.get("estimated_hours"))
+	return {k: {"com": com[k], "asg": asg[k]} for k in com}
+
+
+def _validate_hours_bundle_allocation(doc) -> None:
+	"""Punto 13 — regla de negocio (backstop de servidor): en cada BOLSA DE HORAS, la suma de horas asignadas
+	a los PERFILES profesionales (Quotation Scope Items NO internos) debe ser **EXACTAMENTE IGUAL** a las horas
+	COMERCIALIZADAS (``qty`` de la línea): ni excedente ni faltante. Se EXCLUYEN PMO y demás actividades
+	internas de soporte. Independiente del mecanismo de captura/edición; complementa (no reemplaza) la
+	validación del configurador. No toca el motor económico ni agrega campos.
+
+	Grandfather: NO rompe cotizaciones preexistentes cuyo desajuste YA existía y NO cambió en este guardado;
+	solo bloquea cuando la bolsa es nueva o sus horas (comercializadas/asignadas) cambian en este guardado.
+	"""
+	cur = _bolsa_hours_map(doc)
+	if not cur:
+		return
+	prior: dict = {}
+	if not doc.is_new():
+		before = doc.get_doc_before_save()
+		if before:
+			prior = _bolsa_hours_map(before)
+
+	for item_code, d in cur.items():
+		com, asg = flt(d["com"]), flt(d["asg"])
+		if abs(asg - com) < 0.001:
+			continue  # exactamente igual → cumple
+		p = prior.get(item_code)
+		if p and abs(flt(p["com"]) - com) < 0.001 and abs(flt(p["asg"]) - asg) < 0.001:
+			continue  # desajuste preexistente sin cambios → grandfather (no romper existente)
+		diff = asg - com
+		detalle = (
+			_("Excedente: {0} horas.").format(round(diff, 2))
+			if diff > 0
+			else _("Faltante: {0} horas.").format(round(-diff, 2))
+		)
+		frappe.throw(
+			_(
+				"Bolsa de horas «{0}»: las horas asignadas a los perfiles ({1}) deben ser EXACTAMENTE "
+				"iguales a las comercializadas ({2}). {3} Ajuste la composición de perfiles."
+			).format(item_code, round(asg, 2), round(com, 2), detalle)
+		)
 
 
 def on_quotation_before_update_after_submit(doc, method=None):

@@ -27,6 +27,7 @@ from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 )
 
 ITEM = "_CID Equipo"
+GROUP = "_CID Grupo"  # grupo propio del test: sin perfil → resuelve a `convencional` (ver setUpClass)
 MFR = "_CID Fabricante"
 PART = "PN-CID-001"
 SUPPLIER = "_CID Proveedor"
@@ -45,7 +46,6 @@ class TestIdentityContinuity(unittest.TestCase):
 		cls.price_list = get_test_price_list()
 		cls.cc = get_test_cost_center(cls.company)
 		cls.uom = get_test_uom()
-		ig = frappe.db.get_value("Item Group", {"is_group": 0}, "name")
 		cg = frappe.db.get_value("Customer Group", {"is_group": 0}, "name")
 		terr = frappe.db.get_value("Territory", {}, "name")
 		sg = frappe.db.get_value("Supplier Group", {"is_group": 0}, "name")
@@ -62,19 +62,35 @@ class TestIdentityContinuity(unittest.TestCase):
 			frappe.get_doc({"doctype": "Supplier", "supplier_name": SUPPLIER, "supplier_group": sg}).insert(
 				ignore_permissions=True
 			)
+		# Grupo propio del test, SIN perfil de captura y bajo la raíz de grupos: `_CID Equipo` (equipo/hardware)
+		# resuelve a `convencional` y NO hereda `bolsa_horas` de árboles de otros tests. Así este test —que
+		# verifica la continuidad de IDENTIDAD (fabricante/No. de parte), no la captura— no queda sujeto a la
+		# validación hora-bolsa (que exigiría asignar horas a perfiles). No toca metadata de la app.
+		if not frappe.db.exists("Item Group", GROUP):
+			frappe.get_doc(
+				{
+					"doctype": "Item Group",
+					"item_group_name": GROUP,
+					"parent_item_group": "All Item Groups",
+					"is_group": 0,
+				}
+			).insert(ignore_permissions=True)
 		if not frappe.db.exists("Item", ITEM):
 			frappe.get_doc(
 				{
 					"doctype": "Item",
 					"item_code": ITEM,
 					"item_name": ITEM,
-					"item_group": ig,
+					"item_group": GROUP,
 					"stock_uom": cls.uom,
 					"is_stock_item": 0,
 					"is_sales_item": 1,
 					"is_purchase_item": 1,
 				}
 			).insert(ignore_permissions=True)
+		# Idempotente: si el item persiste de una corrida previa en otro grupo (p. ej. uno que hereda
+		# `bolsa_horas`), se reubica en el grupo propio del test. Es dato de prueba del propio test.
+		frappe.db.set_value("Item", ITEM, "item_group", GROUP)
 		frappe.db.set_value("Item", ITEM, "proposal_economic_behavior", "one_time")
 		frappe.db.commit()  # nosemgrep — fixtures de test
 

@@ -124,6 +124,9 @@ def get_profitability_data(quotation_name: str) -> dict:
 				"costing_rate": costing_rate,
 				"cost": cost,
 				"notes": notes,
+				# Flag existente (sin cambiar cálculos): separa mano de obra de especialistas (facturable)
+				# de actividades internas de soporte (PMO) en el resumen económico (ADR-0036).
+				"is_internal_cost_task": 1 if row.is_internal_cost_task else 0,
 			}
 		)
 

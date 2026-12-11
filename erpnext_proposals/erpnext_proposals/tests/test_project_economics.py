@@ -228,7 +228,10 @@ class TestProjectEconomics(unittest.TestCase):
 		e = get_project_authorized_economics(proj)
 		self.assertEqual(e["authorized_revenue"], 1500.0)  # 1000+300+200
 		self.assertEqual(e["authorized_labor"], 800.0)  # 500+200+100
-		self.assertEqual(e["applied_changes_labor"], 300.0)
+		# El desglose de adendas (200+100) se deriva de horas*tarifa en float; su suma da 299.9999999999…,
+		# ruido de representación IEEE-754 (~6e-14), no un error de cálculo (el total `authorized_labor`
+		# reconcilia exacto). Se compara a la precisión MONETARIA (2 decimales).
+		self.assertAlmostEqual(e["applied_changes_labor"], 300.0, places=2)  # 200+100
 		self.assertEqual(len(e["quotations"]), 3)
 
 	def test_pending_addendum_not_summed(self):
