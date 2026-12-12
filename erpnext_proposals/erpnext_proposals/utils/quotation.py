@@ -1302,6 +1302,10 @@ def _materialize_proposal_sections(doc, force: bool = False) -> None:
 	  el Template se asigna por primera vez (documento nuevo o cambio de Template) y la tabla está VACÍA.
 	  Un guardado normal (sin cambio de Template) NUNCA reconstruye: así se respeta la eliminación
 	  deliberada de secciones (incluida la eliminación TOTAL) — el contenido no se regenera al guardar.
+	- Sin ``force``, con contenido ya materializado: el guardado normal NO reconstruye el contenido
+	  existente, pero SÍ incorpora de forma INCREMENTAL las secciones OPCIONALES recién seleccionadas que
+	  aún falten (dedup por ``proposal_section``, respetando la ``sequence`` del Template, sin eliminar
+	  nada al deseleccionar). Ver ``_incorporate_selected_optional_sections``.
 
 	No escribe ``proposal_sections_snapshot``: el flujo nuevo no usa el snapshot JSON.
 	"""
@@ -1317,6 +1321,45 @@ def _materialize_proposal_sections(doc, force: bool = False) -> None:
 	template_is_new = bool(doc.is_new()) or doc.has_value_changed("proposal_template")
 	if template_is_new and not existing:
 		doc.set("proposal_sections", _build_proposal_section_rows(doc))
+		return
+	# Contenido ya materializado: no se reconstruye, pero se incorporan incrementalmente las secciones
+	# opcionales que el vendedor activó DESPUÉS de la materialización inicial (no destructivo).
+	_incorporate_selected_optional_sections(doc)
+
+
+def _incorporate_selected_optional_sections(doc) -> None:
+	"""Agrega a ``proposal_sections`` SOLO las secciones OPCIONALES recién seleccionadas aún ausentes.
+
+	Incorporación INCREMENTAL y NO destructiva durante el guardado nativo de la Quotation. Garantías:
+
+	- Conserva íntegramente el contenido y las ediciones de las filas existentes (nunca las toca ni repuebla).
+	- Agrega únicamente las opcionales que faltan, deduplicando por ``proposal_section``. Idempotente: tras
+	  el primer guardado ya están presentes, de modo que guardados posteriores no duplican.
+	- NO elimina secciones materializadas cuando se deselecciona una opción (solo agrega).
+	- Reutiliza ``_build_proposal_section_rows`` para tomar los valores EFECTIVOS del Template (título,
+	  contenido, ``sequence``), de modo que la nueva fila respeta la secuencia definida en el Template.
+	- Reordena por ``sequence`` para que ``idx`` siga el orden canónico (mismo invariante que
+	  ``_sync_proposal_section_sequence``): así la sección aparece en su posición semántica tanto en la
+	  vista previa (ordena por ``idx``) como en el PDF (ordena por ``sequence``).
+	"""
+	selected_optional = {
+		r.proposal_section for r in (doc.get("proposal_optional_sections") or []) if r.proposal_section
+	}
+	if not selected_optional:
+		return
+	present = {r.proposal_section for r in (doc.get("proposal_sections") or []) if r.get("proposal_section")}
+	missing = selected_optional - present
+	if not missing:
+		return
+	# La composición del Template aplica los mismos filtros/valores efectivos que la generación inicial;
+	# tomamos SOLO las filas cuya Section está en `missing` (opcionales seleccionadas aún ausentes).
+	appended = False
+	for row in _build_proposal_section_rows(doc):
+		if row.get("proposal_section") in missing:
+			doc.append("proposal_sections", row)
+			appended = True
+	if appended:
+		doc.get("proposal_sections").sort(key=_section_seq)
 
 
 def _build_proposal_section_rows(doc) -> list:

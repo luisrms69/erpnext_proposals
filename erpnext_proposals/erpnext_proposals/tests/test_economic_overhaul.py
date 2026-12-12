@@ -538,6 +538,69 @@ class TestEconomicOverhaul(unittest.TestCase):
 		ev = get_economic_evaluation(doc.name)
 		self.assertEqual(round(ev["totals"]["revenue"], 2), 60000.00, "TCV preservado al distribuir")
 
+	# ── Punto 18: precio unitario en el PF «Rentabilidad Estimada» (capa de presentación) ──────────
+	# El PF debe mostrar como «Precio unitario» el PRECIO COMERCIAL del artículo (= revenue/qty = item.rate),
+	# NO el importe por periodo (revenue_per_period) que surge de distribuir el total en el plazo. La
+	# distribución mensual se conserva en la línea explicativa. No se toca el motor (unit_price del modelo
+	# sigue siendo descriptivo); la corrección vive en el Jinja del PF.
+	def _nrc_line(self, name):
+		from erpnext_proposals.erpnext_proposals.utils.economic_calendar import (
+			get_economic_evaluation_presented,
+		)
+
+		ev = get_economic_evaluation_presented(name)
+		for l in ev["groups"]["NRC"]["lines"]:
+			if l.get("revenue"):
+				return ev["currency"], l
+		self.fail("sin línea NRC con ingreso")
+
+	def _assert_unit_price_pf(self, name):
+		from frappe.utils import flt, fmt_money
+
+		# Asegura que el PF renderizado use la versión vigente del JSON del repo.
+		frappe.reload_doc("ERPNext Proposals", "Print Format", "Rentabilidad Estimada", force=True)
+		cur, l = self._nrc_line(name)
+		qty = flt(l["qty"])
+		expected_unit = (l["revenue"] / qty) if qty else l["revenue"]
+		per_period = l["revenue_per_period"]
+		# El escenario debe ser DISCRIMINANTE: unitario comercial ≠ importe por periodo.
+		self.assertNotAlmostEqual(
+			expected_unit, per_period, places=2, msg="escenario no distingue unit vs mensual"
+		)
+
+		html = frappe.get_print("Quotation", name, print_format="Rentabilidad Estimada", no_letterhead=1)
+		import re
+
+		m = re.search(r"Precio unitario\s*(.*?)\s*·\s*Ingreso", html)
+		self.assertIsNotNone(m, "no se encontró la línea «Precio unitario … · Ingreso» del bloque NRC")
+		shown = m.group(1)
+		self.assertIn(
+			fmt_money(expected_unit, currency=cur),
+			shown,
+			"el precio unitario debe ser el comercial (revenue/qty)",
+		)
+		self.assertNotIn(
+			fmt_money(per_period, currency=cur), shown, "no debe mostrar el importe por periodo como unitario"
+		)
+		# La distribución mensual se conserva en la línea explicativa.
+		self.assertIn(
+			fmt_money(per_period, currency=cur) + "/mes", html, "se conserva la distribución mensual"
+		)
+
+	def test_p18_consultoria_unit_price_is_commercial_rate(self):
+		# Consultoría: qty 1, rate 480,000 distribuido en 6 → unitario 480,000, mensual 80,000.
+		self._set_econ(self.company, default_behavior="one_time", d_distribute=1)
+		frappe.db.set_value("Item", IT_BARE, "proposal_economic_behavior", "")
+		doc = self._draft_qty(IT_BARE, 1, 480000, term=6)
+		self._assert_unit_price_pf(doc.name)
+
+	def test_p18_bolsa_horas_unit_price_is_commercial_rate(self):
+		# Bolsa de horas: qty 500, rate 1,200 distribuido en 12 → unitario 1,200, mensual 50,000.
+		self._set_econ(self.company, default_behavior="one_time", d_distribute=1)
+		frappe.db.set_value("Item", IT_BARE, "proposal_economic_behavior", "")
+		doc = self._draft_qty(IT_BARE, 500, 1200, term=12)
+		self._assert_unit_price_pf(doc.name)
+
 
 if __name__ == "__main__":
 	unittest.main()
