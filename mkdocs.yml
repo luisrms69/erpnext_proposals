@@ -72,6 +72,7 @@ nav:
     - ADR-0036 Resumen económico en el formulario: adr/0036-resumen-economico-formulario.md
     - ADR-0037 Motivo de rechazo y notificación: adr/0037-motivo-rechazo-y-notificacion.md
     - ADR-0038 Configurador comercial integral: adr/0038-configurador-comercial-integral.md
+    - ADR-0039 Costos laborales (CTC/hora + Employee Grade): adr/0039-costos-laborales-ctc-grade.md
 
 theme:
   name: material

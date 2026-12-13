@@ -384,6 +384,30 @@ doc_events = {
 		"validate": "erpnext_proposals.erpnext_proposals.utils.subscription.validate_subscription_proposal_links",
 		"before_update_after_submit": "erpnext_proposals.erpnext_proposals.utils.subscription.validate_subscription_proposal_links",
 	},
+	# Propagación del costo laboral (ADR-0039): Employee.ctc (SSOT, costo/hora) → Activity Cost (derivado)
+	# para que Timesheets lo resuelva nativo. on_update cubre alta, edición de ctc, cambio de grade/status y
+	# los employee.save() de Employee Promotion (submit/cancel). Ver utils/labor_cost.py.
+	"Employee": {
+		"on_update": "erpnext_proposals.erpnext_proposals.utils.labor_cost.propagate_employee_cost",
+	},
+	# Nuevo Activity Type → crear su Activity Cost para los empleados activos con ctc>0 (mismo costo/hora).
+	"Activity Type": {
+		"after_insert": "erpnext_proposals.erpnext_proposals.utils.labor_cost.propagate_new_activity_type",
+	},
+	# Anti-deriva: fuerza costing_rate=Employee.ctc para empleados gestionados en cada guardado de Activity
+	# Cost (conserva billing_rate). Mantiene Activity Cost consistente con el SSOT ante edición manual.
+	"Activity Cost": {
+		"validate": "erpnext_proposals.erpnext_proposals.utils.labor_cost.enforce_activity_cost_rate",
+	},
+	# Guard de costo de ejecución (ADR-0039): el borrador se guarda aunque falte el costo (advertencia), pero
+	# NO se formaliza con costo laboral indeterminado/0 o moneda incompatible. before_validate recupera/forza
+	# el costo individual (anti-enmascaramiento de tarifa genérica; recupera tras corregir ctc sin recapturar);
+	# before_submit bloquea. Solo borrador; no toca formalizados. Ver utils/labor_cost.py.
+	"Timesheet": {
+		"before_validate": "erpnext_proposals.erpnext_proposals.utils.labor_cost.timesheet_recover_costs",
+		"validate": "erpnext_proposals.erpnext_proposals.utils.labor_cost.timesheet_warn_pending_cost",
+		"before_submit": "erpnext_proposals.erpnext_proposals.utils.labor_cost.timesheet_block_submit_without_cost",
+	},
 }
 
 # Scheduled Tasks
