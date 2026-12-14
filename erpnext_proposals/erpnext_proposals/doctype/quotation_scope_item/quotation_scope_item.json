@@ -25,6 +25,7 @@
   "estimated_hours",
   "activity_type",
   "designation",
+  "grade",
   "project_task",
   "section_pmo_snapshot",
   "planned_start_offset_days",
@@ -165,8 +166,16 @@
   {
    "fieldname": "designation",
    "fieldtype": "Link",
-   "label": "Designation",
-   "options": "Designation"
+   "label": "Designation (histórico)",
+   "options": "Designation",
+   "description": "Deprecado (ADR-0039): el perfil de costeo es la categoría (Employee Grade). Se conserva para capturas históricas congeladas."
+  },
+  {
+   "fieldname": "grade",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Categoría (Employee Grade)",
+   "options": "Employee Grade"
   },
   {
    "fieldname": "project_task",

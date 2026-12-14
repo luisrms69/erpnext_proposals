@@ -1,83 +1,90 @@
 # CONTINUITY.md — erpnext_proposals
 
 **Fecha:** 2026-12-08
-**Rama activa:** `fix/proposal-group-label-hubspot` (base `upstream/version-16` = v0.40.0 → objetivo **v0.41.0**, MINOR)
-**Tarea actual:** Cerrar el ciclo de desarrollo con PR a `version-16` (v0.41.0), antes de iniciar el «cotizador comercial integral».
+**Rama activa:** `docs/arquitectura-configurador-comercial` (base `upstream/version-16` = v0.41.0 → objetivo **v0.42.0**, MINOR)
+**Tarea actual:** Configurador comercial integral (ADR-0038) — **ADR + implementación en un solo PR**.
 
 ---
 
 ## Recuperación rápida
 
-Estoy cerrando un PR que agrupa 4 acuerdos funcionales + 2 docs sobre `upstream/version-16`:
+Un único PR sobre `upstream/version-16` con el ADR-0038 **y** su implementación (decisión del usuario:
+no hay release solo-documental; el ADR y su implementación son el mismo desarrollo). Bump **MINOR**
+(nuevas capacidades compatibles hacia atrás). Los 3 commits documentales previos se conservan.
 
-- `87f89e7` fix — etiqueta del folio → «Folio de control HUBSPOT/CRM».
-- `edd406e` feat (ADR-0035) — título comercial obligatorio, prellenado y editable (mecanismo genérico
-  `proposal_title_classifiers`; la taxonomía la aporta acti_customs ADR-0007).
-- `d39fd83` feat (ADR-0036) — resumen económico compacto en el formulario de Quotation.
-- `eac8c7a` feat (ADR-0037) — motivo de rechazo obligatorio/atómico/inmutable + Notification nativa al
-  autor (owner) **+ asignados** (`send_to_all_assignees`), Email + System Notification.
-- `031415b` docs — ADR-0033 (investigación flaky UOM; regularización SUSPENDIDA).
-- `6528e58` docs(usuario) — flujo de rechazo con motivo y aviso. `74db423` chore — bump v0.41.0.
+Implementación (tests en el site de pruebas dedicado, suite completa **944 OK**):
 
-Objetivo inmediato: autorizar en el gate `pr-ready` el **push + creación del PR** de erpnext_proposals,
-y luego hacer lo mismo con **acti_customs** (v0.7.0).
+- `utils/configurator.py` — núcleo genérico: margen bruto (`price_from_cost_and_margin`), resolución de
+  perfil de captura por herencia Item→Item Group→raíz comercial→Convencional, registro extensible
+  (`get_capture_profile_handlers`).
+- `utils/capture.py` — capa del despachador: navegación comercial, `resolve_profile` (+ handler externo),
+  `compute_price`/`compute_margin` y `add_products` (captura múltiple, común+excepción+precio directo,
+  identidad, costo congelado multimoneda).
+- `public/js/quotation_configurator.js` — botón «Agregar producto o servicio»: navega la familia, resuelve
+  el perfil, captura múltiple de productos y despacha al handler de catálogo externo registrado.
+- `utils/quotation.py` — modos de cantidad del Item requerido (`fijo`/`proporcional`/`particular` + `base_qty`).
+- `utils/purchase_order.py` + doc_event `Purchase Order.validate` — continuidad de identidad OV→OC
+  (fill-if-empty a `manufacturer`/`manufacturer_part_no` nativos).
+- `fixtures/custom_field.json` (+ allowlist `hooks.py`) — 7 Custom Fields autorizados:
+  `proposal_capture_profile` (Item, Item Group), `proposal_manufacturer` / `proposal_manufacturer_part_no`
+  (Quotation Item, Sales Order Item), `proposal_supplier` (Quotation Item).
+- Proposal Settings `commercial_root_item_group`; Proposal Required Item Rule `quantity_mode` + `base_qty`.
+- `acti_customs` (rama `feat/commercial-configurator-integration`) — registra su catálogo externo en el
+  hook `proposal_capture_profiles` y delega el margen al motor genérico; sin tocar su UI.
 
-Criterio de avance: PR abierto a `version-16` con CI en verde.
+Tests nuevos: `test_configurator.py` (11), `test_capture.py` (6), continuidad `test_identity_continuity.py`
+(3), modos de cantidad en `test_required_items_autoload.py` (4).
 
 ---
 
 ## Estado actual
 
-### Ya cerrado
-- Los 4 acuerdos implementados, validados en GUI (site de desarrollo) y commiteados.
-- Suite completa en site de tests: **920 OK (1 skip)**. Linters OK. `mkdocs build --strict` OK.
-- Notification de rechazo corregida: `condition_type=Python` (dispara solo al pasar a Rechazada) +
-  owner + `send_to_all_assignees`, un aviso por destinatario/canal. Sin Email Template (mensaje inline).
+### Ya cerrado (implementado + probado)
+- Núcleo económico (margen bruto), resolución de perfiles, registro extensible, continuidad de identidad
+  Quotation→OV→OC — **probada por tests**.
+- Despachador general + captura múltiple de productos + **configuradores de servicio profesional y bolsa de
+  horas** (`add_service`/`add_hours_bundle`, server probado + JS funcional, sin «en construcción») + despacho
+  a catálogo externo. Integración del catálogo externo; margen reutilizado.
+- **Escalamiento de cantidades** `fijo/proporcional/particular` para costos externos **y** actividades/alcance
+  (Scope Item `quantity_mode`), al sembrar y en resync — probado.
+- **Punto 5 — continuidad operativa a adquisición/compra/facturación (COMPLETO, probado):** actividades de
+  aprovisionamiento «Aprovisionar» por componente externo (hours=0, sin duplicar costo); identidad particular
+  en Proposal Required Item (DocType propio: manufacturer/part_no/supplier/description/source_item_row);
+  `utils/purchasing.py` → Material Request nativa → Orden de Compra nativa (operador-triggered, proveedor
+  sugerido aplicado, trazabilidad por renglón, permisos nativos, idempotente); facturación OV→Factura; bolsa
+  de horas → Tasks → Timesheet.
+- Pruebas: mismo Item maestro independiente, versionamiento preserva identidad, multimoneda, MR→OC, seguridad.
+- **Punto 6 — reutilización desde OV/OC sin Quotation previa (COMPLETO, probado):** captura
+  document-agnostic — `add_to_sales_order` (venta: margen bruto + identidad en CF del Sales Order Item) y
+  `add_to_purchase_order` (compra: costo sin margen + identidad en campos nativos). Navegación/perfiles/motor
+  económico reutilizados solo donde aplican; sin dependencias de Quotation. Botones del configurador en los
+  formularios de OV y OC (`sop_configurator.js`).
+- Migrate en site de pruebas y de referencia funcional; `bench build`. Suite completa **966 OK**.
 
-### En progreso
-- `/ship pr` erpnext_proposals: preparado hasta el gate `pr-ready` (sin push todavía).
+### ADR-0038 — implementación integral COMPLETA (pendiente solo QA por GUI y entrega)
+Todos los puntos del ADR-0038 implementados y probados. Resta: QA funcional por GUI (usuario) y el ciclo de
+entrega (versionamiento final + publicación), ambos fuera del alcance de esta etapa.
 
-### Pendiente inmediato
-1. Autorizar push + PR de erpnext_proposals en el gate.
-2. `/ship pr` de **acti_customs** (v0.7.0) — DESPUÉS de erpnext_proposals (ver orden de merge).
-3. Merge (por `/ship merge`, lo hace el usuario): **erpnext_proposals ANTES que acti_customs**.
-
-### No repetir
-- No volver a usar Email Template para la notificación de rechazo (se evaluó y descartó).
-- No asignar el mismo usuario como autor y asignado al validar (no distingue dedup de duplicado).
-- No reintroducir el Print Format de Licenciamiento Microsoft en este PR (resguardado fuera del repo).
+### Pendiente de entrega (no resolver aún, por indicación del usuario)
+- Versionamiento final y operaciones de publicación (push/PR/merge/release). Bump provisional v0.42.0.
+- Validaciones no ejecutadas: **Semgrep** (no instalado local) y **suite propia de acti_customs** (destructiva;
+  no correr en el site de referencia).
 
 ---
 
-## Decisiones vigentes
-- **Orden de merge:** erpnext_proposals (provee el consumidor `proposal_title_classifiers`, ADR-0035)
-  debe mergearse **antes** que acti_customs (que registra un clasificador). Integración blanda: no rompe
-  install/migrate; solo el efecto del título de Microsoft depende del orden.
-- Notification distribuida por **fixture** (`condition_type` obligatorio o la condición se ignora).
+## Riesgos / cuidados
+- La arquitectura de `erpnext_proposals` permanece **genérica** (sin datos de cliente). Los catálogos
+  concretos se conectan por extensión desde apps privadas.
+- Mantener el control estricto de los **7 Custom Fields** autorizados: no agregar campos nativos ni
+  Property Setters adicionales sin autorización específica.
 
 ---
 
 ## Archivos relevantes ahora
 
 ### Leer primero
-- `docs/adr/0037-motivo-rechazo-y-notificacion.md`
-- `erpnext_proposals/fixtures/notification.json`
-
-### Probablemente editar
-- (ninguno en este ciclo; el siguiente trabajo es el cotizador comercial integral)
+- `docs/adr/0038-configurador-comercial-integral.md`
+- `erpnext_proposals/erpnext_proposals/utils/configurator.py`
 
 ### No tocar
-- `version-16` (protegida). `erpnext_proposals/__init__.py` (versión ya en 0.41.0).
-
----
-
-## Riesgos / cuidados
-- El scheduler del site de desarrollo de validación quedó **deshabilitado** durante las pruebas de notificación (para no
-  enviar correos); los correos de prueba quedaron `Not Sent`. Registros de prueba `SAL-QTN-2026-00092/93/94/95`
-  y usuarios `qa-reject@example.com` / `qa-asignado@example.com` conservados.
-- Print Format de Licenciamiento Microsoft **resguardado** en `/home/erpnext/resguardo/` (fuera del repo).
-
----
-
-## Información faltante
-- Definir si el Print Format de Licenciamiento Microsoft entra en su propio PR más adelante.
+- `version-16` (protegida).

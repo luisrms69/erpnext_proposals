@@ -8,7 +8,9 @@
  "field_order": [
   "source_type",
   "source",
-  "required_item"
+  "required_item",
+  "quantity_mode",
+  "base_qty"
  ],
  "fields": [
   {
@@ -32,7 +34,7 @@
    "reqd": 1
   },
   {
-   "columns": 4,
+   "columns": 2,
    "description": "Item requerido que se precarga automáticamente al agregar el Item vendido.",
    "fieldname": "required_item",
    "fieldtype": "Link",
@@ -40,6 +42,26 @@
    "label": "Item requerido",
    "options": "Item",
    "reqd": 1
+  },
+  {
+   "columns": 2,
+   "default": "fijo",
+   "description": "Modo de cantidad del Item requerido respecto a la línea vendida que lo dispara (ADR-0038): «fijo» = Cantidad base tal cual (comportamiento histórico, 1 por defecto); «proporcional» = Cantidad base × cantidad de la línea vendida (p. ej. una licencia por equipo); «particular» = no se precarga cantidad (0), la preventa la captura por propuesta. Se evalúa en la PRECARGA, con la cantidad vendida del momento; cambios posteriores de la cantidad vendida no reescalan (modelo aditivo de precarga, ADR-0017).",
+   "fieldname": "quantity_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Modo de cantidad",
+   "options": "fijo\nproporcional\nparticular"
+  },
+  {
+   "columns": 1,
+   "default": "1",
+   "description": "Cantidad base del Item requerido. En «fijo» es la cantidad precargada; en «proporcional» es la cantidad por cada unidad vendida; en «particular» se ignora.",
+   "fieldname": "base_qty",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "Cantidad base",
+   "non_negative": 1
   }
  ],
  "index_web_pages_for_search": 1,

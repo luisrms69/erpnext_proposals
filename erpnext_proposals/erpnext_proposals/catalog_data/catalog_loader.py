@@ -888,6 +888,7 @@ def _seed_scope_items(items: list, report: dict, dry_run: bool, update_content: 
 		"estimated_hours",
 		"default_assignee",
 		"default_designation",
+		"default_grade",
 		"visible_in_proposal",
 		"is_internal_cost_task",
 		"description",

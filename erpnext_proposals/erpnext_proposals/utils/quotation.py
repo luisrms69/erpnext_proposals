@@ -88,6 +88,10 @@ def on_quotation_validate(doc, method=None):
 	_default_financing(doc)
 	# Banderas de alcance: una fila no puede ser vendible E interna a la vez.
 	_validate_internal_cost_flags(doc)
+	# Punto 13 (backstop de servidor): en cada BOLSA DE HORAS, las horas asignadas a perfiles profesionales
+	# no pueden superar las horas comercializadas. Corre ANTES de los early-returns de generación de alcance
+	# para aplicar en cualquier guardado/edición. Complementa (no reemplaza) la validación del configurador.
+	_validate_hours_bundle_allocation(doc)
 	# Print Format comercial: al aplicar/cambiar la plantilla (o si el override está vacío), poblar
 	# `proposal_print_format` con el formato de la Proposal Template. Luego validar (Caso F).
 	from erpnext_proposals.erpnext_proposals.utils.print_format import (
@@ -145,9 +149,13 @@ def on_quotation_validate(doc, method=None):
 	# ocurrencia `(source_row, scope_item)`. Asignar el name nativo AHORA, antes de materializar.
 	_assign_pending_required_item_names(doc)
 	_generate_scope_items(doc)
+	# ADR-0039: validación server-side de los cambios de CATEGORÍA (grade) editados en el grid de actividades
+	# (inmutabilidad de formalizados + categoría comercializable), antes de materializar. No depende del JS.
+	_validate_scope_grade_changes(doc)
 	# Economía materializada en Draft (patrón nativo): tarifas laborales, costos externos y comportamiento
 	# económico se resuelven y persisten en las filas AÚN NO materializadas. Un guardado normal no recalcula
-	# ni consulta masters; cambios posteriores NO se propagan (reaplicar es explícito vía resync).
+	# ni consulta masters; cambios posteriores NO se propagan (reaplicar es explícito vía resync). Excepción
+	# ADR-0039: una fila cuya CATEGORÍA cambió en este guardado SÍ se re-materializa (ver _materialize_costing_rates).
 	_materialize_economics(doc)
 	# Alt 4: SEMBRAR el plazo contractual como VALOR INICIAL (solo al crear y si está vacío), ya con los
 	# compromisos materializados. Nunca sobrescribe un plazo existente ni uno provisto por la preventa.
@@ -171,6 +179,68 @@ def _validate_internal_cost_flags(doc) -> None:
 					"'Tarea interna de costo' a la vez. Una actividad es vendible o interna, no ambas."
 				).format(row.title or row.code or row.scope_item)
 			)
+
+
+def _bolsa_hours_map(doc) -> dict:
+	"""Para cada BOLSA DE HORAS del documento: ``{item_code: {"com": horas comercializadas (qty de la
+	línea), "asg": horas asignadas a PERFILES profesionales}}``. Excluye PMO y demás actividades internas de
+	soporte (``is_internal_cost_task``). ``{}`` si no hay bolsas."""
+	from erpnext_proposals.erpnext_proposals.utils import configurator as cfg
+
+	company = doc.get("company")
+	com: dict = {}
+	for it in doc.get("items") or []:
+		if cfg.resolve_capture_profile(item_code=it.item_code, company=company) == cfg.PROFILE_HOURS:
+			com[it.item_code] = com.get(it.item_code, 0.0) + flt(it.qty)
+	if not com:
+		return {}
+	asg = dict.fromkeys(com, 0.0)
+	for s in doc.get("quotation_scope_items") or []:
+		if s.get("is_internal_cost_task"):
+			continue
+		if s.item_code in com:
+			asg[s.item_code] += flt(s.get("estimated_hours"))
+	return {k: {"com": com[k], "asg": asg[k]} for k in com}
+
+
+def _validate_hours_bundle_allocation(doc) -> None:
+	"""Punto 13 — regla de negocio (backstop de servidor): en cada BOLSA DE HORAS, la suma de horas asignadas
+	a los PERFILES profesionales (Quotation Scope Items NO internos) debe ser **EXACTAMENTE IGUAL** a las horas
+	COMERCIALIZADAS (``qty`` de la línea): ni excedente ni faltante. Se EXCLUYEN PMO y demás actividades
+	internas de soporte. Independiente del mecanismo de captura/edición; complementa (no reemplaza) la
+	validación del configurador. No toca el motor económico ni agrega campos.
+
+	Grandfather: NO rompe cotizaciones preexistentes cuyo desajuste YA existía y NO cambió en este guardado;
+	solo bloquea cuando la bolsa es nueva o sus horas (comercializadas/asignadas) cambian en este guardado.
+	"""
+	cur = _bolsa_hours_map(doc)
+	if not cur:
+		return
+	prior: dict = {}
+	if not doc.is_new():
+		before = doc.get_doc_before_save()
+		if before:
+			prior = _bolsa_hours_map(before)
+
+	for item_code, d in cur.items():
+		com, asg = flt(d["com"]), flt(d["asg"])
+		if abs(asg - com) < 0.001:
+			continue  # exactamente igual → cumple
+		p = prior.get(item_code)
+		if p and abs(flt(p["com"]) - com) < 0.001 and abs(flt(p["asg"]) - asg) < 0.001:
+			continue  # desajuste preexistente sin cambios → grandfather (no romper existente)
+		diff = asg - com
+		detalle = (
+			_("Excedente: {0} horas.").format(round(diff, 2))
+			if diff > 0
+			else _("Faltante: {0} horas.").format(round(-diff, 2))
+		)
+		frappe.throw(
+			_(
+				"Bolsa de horas «{0}»: las horas asignadas a los perfiles ({1}) deben ser EXACTAMENTE "
+				"iguales a las comercializadas ({2}). {3} Ajuste la composición de perfiles."
+			).format(item_code, round(asg, 2), round(com, 2), detalle)
+		)
 
 
 def on_quotation_before_update_after_submit(doc, method=None):
@@ -236,7 +306,9 @@ _SCOPE_GEN_FIELDS = (
 	"deliverable",
 	"phase",
 	"default_designation",
+	"default_grade",
 	"estimated_hours",
+	"quantity_mode",
 	"visible_in_proposal",
 	"is_internal_cost_task",
 	"planned_start_offset_days",
@@ -260,27 +332,64 @@ def _proposal_settings(company: str | None):
 def _configured_required_items(item_code: str, company: str | None) -> list:
 	"""Items requeridos configurados para un Item vendido, por el Proposal Settings de la Company
 	(ADR-0017, Fase 1 bis). Precedencia: reglas específicas de Item; si no hay, reglas de su Item Group; si
-	ninguna, vacío. No se mezclan ambos niveles. Solo PRECARGA (la propuesta manda después)."""
+	ninguna, vacío. No se mezclan ambos niveles. Solo PRECARGA (la propuesta manda después).
+
+	Devuelve dicts ``{item, quantity_mode, base_qty}`` (ADR-0038): el modo de cantidad y la cantidad base
+	viajan desde la regla para que la precarga calcule la cantidad del Item requerido (``_required_item_qty``).
+	Se conserva el primer match por Item requerido (dedup estable)."""
 	settings = _proposal_settings(company)
 	if not settings:
 		return []
+
+	def _rule_dict(r) -> dict:
+		return {
+			"item": r.required_item,
+			"quantity_mode": r.get("quantity_mode") or "fijo",
+			"base_qty": r.get("base_qty"),
+		}
+
 	rules = settings.get("required_item_rules") or []
 	item_rules = [
-		r.required_item
-		for r in rules
-		if r.source_type == "Item" and r.source == item_code and r.required_item
+		_rule_dict(r) for r in rules if r.source_type == "Item" and r.source == item_code and r.required_item
 	]
 	if item_rules:
-		return list(dict.fromkeys(item_rules))
+		return _dedup_required(item_rules)
 	group = frappe.db.get_value("Item", item_code, "item_group")
 	if not group:
 		return []
 	group_rules = [
-		r.required_item
+		_rule_dict(r)
 		for r in rules
 		if r.source_type == "Item Group" and r.source == group and r.required_item
 	]
-	return list(dict.fromkeys(group_rules))
+	return _dedup_required(group_rules)
+
+
+def _dedup_required(rows: list) -> list:
+	"""Dedup estable por Item requerido, conservando el primer match (y su modo/cantidad)."""
+	out, seen = [], set()
+	for row in rows:
+		if row["item"] in seen:
+			continue
+		seen.add(row["item"])
+		out.append(row)
+	return out
+
+
+def _required_item_qty(rule: dict, sold_line) -> float:
+	"""Cantidad del Item requerido a precargar según el modo (ADR-0038), evaluada en la precarga:
+
+	- ``fijo`` → cantidad base (1 si no se configuró; preserva el comportamiento histórico).
+	- ``proporcional`` → cantidad base por cantidad de la línea vendida que lo dispara.
+	- ``particular`` → 0 (la preventa captura la cantidad por propuesta).
+	"""
+	mode = rule.get("quantity_mode") or "fijo"
+	if mode == "particular":
+		return 0.0
+	base = flt(rule.get("base_qty")) or 1.0
+	if mode == "proporcional":
+		return base * flt(getattr(sold_line, "qty", 0) or 0)
+	return base
 
 
 def _operative_assignee_for_item(item_code: str | None, company: str | None) -> str | None:
@@ -587,10 +696,20 @@ def _autoload_required_items(doc) -> None:
 	for it in doc.get("items") or []:
 		if not it.item_code or it.item_code in prev_sold:
 			continue  # no es una línea vendida nueva → no precargar
-		for req in _configured_required_items(it.item_code, company):
+		for rule in _configured_required_items(it.item_code, company):
+			req = rule["item"]
 			if req in present_required or req in sold_now:
 				continue  # ya está como requerido, o ya es una línea vendida → no duplicar
-			doc.append("required_items", {"item": req, "qty": 1, "auto_generated": 1})
+			doc.append(
+				"required_items",
+				{
+					"item": req,
+					"qty": _required_item_qty(rule, it),
+					"auto_generated": 1,
+					# Trazabilidad propuesta → adquisición (ADR-0038): renglón vendido que dispara el componente.
+					"source_item_row": it.name,
+				},
+			)
 			present_required.add(req)
 
 
@@ -620,10 +739,24 @@ def _source_rows(doc) -> list:
 	rows = []
 	for it in doc.get("items") or []:
 		if it.item_code:
-			rows.append({"source_type": "sold", "source_row": it.name, "item_code": it.item_code})
+			rows.append(
+				{
+					"source_type": "sold",
+					"source_row": it.name,
+					"item_code": it.item_code,
+					"qty": flt(it.qty) or 1.0,
+				}
+			)
 	for ri in doc.get("required_items") or []:
 		if ri.item:
-			rows.append({"source_type": "required", "source_row": ri.name, "item_code": ri.item})
+			rows.append(
+				{
+					"source_type": "required",
+					"source_row": ri.name,
+					"item_code": ri.item,
+					"qty": flt(ri.qty) or 1.0,
+				}
+			)
 	return rows
 
 
@@ -677,6 +810,23 @@ def _existing_scope_keys(doc) -> set:
 	return keys
 
 
+def _scaled_scope_hours(si, src: dict) -> float:
+	"""Horas de la actividad al sembrar el alcance, según el modo de cantidad del Scope Item (ADR-0038):
+
+	- ``fijo`` (default) → horas base tal cual (comportamiento histórico; ``qty`` NO multiplica).
+	- ``proporcional`` → horas base x cantidad de la línea origen que la dispara.
+	- ``particular`` → 0 (la preventa captura las horas por propuesta).
+
+	Defensivo: ``src`` sin ``qty`` (p. ej. caminos legacy) equivale a cantidad 1 → fijo."""
+	mode = (si.get("quantity_mode") if hasattr(si, "get") else getattr(si, "quantity_mode", None)) or "fijo"
+	if mode == "particular":
+		return 0.0
+	base = flt(si.estimated_hours)
+	if mode == "proporcional":
+		return base * (flt(src.get("qty")) or 1.0)
+	return base
+
+
 def _append_one_scope(doc, si, src: dict, existing: set, dep_codes: dict) -> int:
 	"""Materializa UNA fila de alcance (``si`` = Scope Item, dict/doc) para la ocurrencia ``src``, con la
 	identidad por fila origen ``(source_row, scope_item)`` (y compat legacy por item_code). Devuelve 1 si la
@@ -697,7 +847,8 @@ def _append_one_scope(doc, si, src: dict, existing: set, dep_codes: dict) -> int
 			"deliverable": si.deliverable,
 			"phase": si.phase,
 			"designation": si.default_designation,
-			"estimated_hours": si.estimated_hours,
+			"grade": si.get("default_grade"),
+			"estimated_hours": _scaled_scope_hours(si, src),
 			# Valor inicial de include_in_proposal desde el catálogo (visible_in_proposal). Después es
 			# propiedad de la propuesta; el resync NO lo sobrescribe.
 			"include_in_proposal": 1 if si.visible_in_proposal else 0,
@@ -821,6 +972,7 @@ _CATALOG_CONTROLLED_FIELDS = (
 	"deliverable",
 	"phase",
 	"designation",
+	"grade",
 	"estimated_hours",
 	"is_internal_cost_task",
 	# Planeación PMO congelada — el resync explícito en Borrador la refresca desde el catálogo.
@@ -856,7 +1008,9 @@ def _catalog_rows_for_items(item_codes: list) -> dict:
 			"deliverable",
 			"phase",
 			"default_designation",
+			"default_grade",
 			"estimated_hours",
+			"quantity_mode",
 			"is_internal_cost_task",
 			"visible_in_proposal",
 			"planned_start_offset_days",
@@ -881,7 +1035,11 @@ def _catalog_rows_for_items(item_codes: list) -> dict:
 				"deliverable": si.deliverable,
 				"phase": si.phase,
 				"designation": si.default_designation,
+				"grade": si.get("default_grade"),
 				"estimated_hours": si.estimated_hours,
+				# Modo de cantidad (ADR-0038): el resync recalcula las horas proporcionales desde el valor
+				# base por la cantidad vigente de la fila origen (ver bucle de aplicación).
+				"quantity_mode": si.get("quantity_mode") or "fijo",
 				"is_internal_cost_task": si.is_internal_cost_task or 0,
 				# Planeación PMO congelada — controlada por catálogo (refrescada en resync).
 				"planned_start_offset_days": si.planned_start_offset_days,
@@ -958,7 +1116,9 @@ def resync_scope_from_catalog(quotation_name: str, dimensions: str | None = None
 	if dims["scope"]:
 		item_codes = _source_item_codes(doc)
 		catalog = _catalog_rows_for_items(item_codes)
-		current_rows = {src["source_row"] for src in _source_rows(doc)}
+		src_rows = _source_rows(doc)
+		current_rows = {src["source_row"] for src in src_rows}
+		qty_by_row = {src["source_row"]: (flt(src.get("qty")) or 1.0) for src in src_rows}
 
 		kept = []
 		for row in list(doc.quotation_scope_items or []):
@@ -978,8 +1138,20 @@ def resync_scope_from_catalog(quotation_name: str, dimensions: str | None = None
 				continue
 			row_changed = False
 			for field in _CATALOG_CONTROLLED_FIELDS:
-				if row.get(field) != fields[field]:
-					row.set(field, fields[field])
+				if field == "estimated_hours":
+					# Escalamiento de horas (ADR-0038): fijo → base; proporcional → base x cantidad vigente de la
+					# fila origen (recálculo desde el valor base del catálogo); particular → NO se re-pulla
+					# (se conservan las horas capturadas por la preventa).
+					mode = fields.get("quantity_mode") or "fijo"
+					if mode == "particular":
+						continue
+					target = flt(fields["estimated_hours"])
+					if mode == "proporcional":
+						target = target * (qty_by_row.get(row.get("source_row")) or 1.0)
+				else:
+					target = fields[field]
+				if row.get(field) != target:
+					row.set(field, target)
 					row_changed = True
 			if row_changed:
 				updated += 1
@@ -1139,6 +1311,10 @@ def _materialize_proposal_sections(doc, force: bool = False) -> None:
 	  el Template se asigna por primera vez (documento nuevo o cambio de Template) y la tabla está VACÍA.
 	  Un guardado normal (sin cambio de Template) NUNCA reconstruye: así se respeta la eliminación
 	  deliberada de secciones (incluida la eliminación TOTAL) — el contenido no se regenera al guardar.
+	- Sin ``force``, con contenido ya materializado: el guardado normal NO reconstruye el contenido
+	  existente, pero SÍ incorpora de forma INCREMENTAL las secciones OPCIONALES recién seleccionadas que
+	  aún falten (dedup por ``proposal_section``, respetando la ``sequence`` del Template, sin eliminar
+	  nada al deseleccionar). Ver ``_incorporate_selected_optional_sections``.
 
 	No escribe ``proposal_sections_snapshot``: el flujo nuevo no usa el snapshot JSON.
 	"""
@@ -1154,6 +1330,45 @@ def _materialize_proposal_sections(doc, force: bool = False) -> None:
 	template_is_new = bool(doc.is_new()) or doc.has_value_changed("proposal_template")
 	if template_is_new and not existing:
 		doc.set("proposal_sections", _build_proposal_section_rows(doc))
+		return
+	# Contenido ya materializado: no se reconstruye, pero se incorporan incrementalmente las secciones
+	# opcionales que el vendedor activó DESPUÉS de la materialización inicial (no destructivo).
+	_incorporate_selected_optional_sections(doc)
+
+
+def _incorporate_selected_optional_sections(doc) -> None:
+	"""Agrega a ``proposal_sections`` SOLO las secciones OPCIONALES recién seleccionadas aún ausentes.
+
+	Incorporación INCREMENTAL y NO destructiva durante el guardado nativo de la Quotation. Garantías:
+
+	- Conserva íntegramente el contenido y las ediciones de las filas existentes (nunca las toca ni repuebla).
+	- Agrega únicamente las opcionales que faltan, deduplicando por ``proposal_section``. Idempotente: tras
+	  el primer guardado ya están presentes, de modo que guardados posteriores no duplican.
+	- NO elimina secciones materializadas cuando se deselecciona una opción (solo agrega).
+	- Reutiliza ``_build_proposal_section_rows`` para tomar los valores EFECTIVOS del Template (título,
+	  contenido, ``sequence``), de modo que la nueva fila respeta la secuencia definida en el Template.
+	- Reordena por ``sequence`` para que ``idx`` siga el orden canónico (mismo invariante que
+	  ``_sync_proposal_section_sequence``): así la sección aparece en su posición semántica tanto en la
+	  vista previa (ordena por ``idx``) como en el PDF (ordena por ``sequence``).
+	"""
+	selected_optional = {
+		r.proposal_section for r in (doc.get("proposal_optional_sections") or []) if r.proposal_section
+	}
+	if not selected_optional:
+		return
+	present = {r.proposal_section for r in (doc.get("proposal_sections") or []) if r.get("proposal_section")}
+	missing = selected_optional - present
+	if not missing:
+		return
+	# La composición del Template aplica los mismos filtros/valores efectivos que la generación inicial;
+	# tomamos SOLO las filas cuya Section está en `missing` (opcionales seleccionadas aún ausentes).
+	appended = False
+	for row in _build_proposal_section_rows(doc):
+		if row.get("proposal_section") in missing:
+			doc.append("proposal_sections", row)
+			appended = True
+	if appended:
+		doc.get("proposal_sections").sort(key=_section_seq)
 
 
 def _build_proposal_section_rows(doc) -> list:
@@ -1320,20 +1535,81 @@ def _materialize_economics(
 	_materialize_economic_behavior(doc, behavior)
 
 
+def _scope_rows_with_changed_grade(doc) -> set:
+	"""Nombres de filas de ``quotation_scope_items`` cuya ``grade`` cambió respecto al último estado guardado
+	(edición en Borrador). Vacío en documentos nuevos o formalizados. Permite recalcular SOLO las categorías
+	editadas en un guardado normal, sin tocar las demás filas ni los costos congelados."""
+	if doc.is_new() or doc.docstatus != 0:
+		return set()
+	before = doc.get_doc_before_save()
+	if not before:
+		return set()
+	prev = {r.name: (r.get("grade") or None) for r in (before.get("quotation_scope_items") or [])}
+	return {
+		row.name
+		for row in (doc.quotation_scope_items or [])
+		if row.name in prev and (row.get("grade") or None) != prev[row.name]
+	}
+
+
+def _validate_scope_grade_changes(doc) -> None:
+	"""ADR-0039 — controles server-side al cambiar la categoría de una actividad (no depende del JS):
+	1. **Inmutabilidad:** si el documento está formalizado (docstatus!=0) y se intenta cambiar una categoría
+	   (programáticamente), se rechaza; los costos congelados se preservan.
+	2. **Comercializable:** la categoría nueva (no vacía) debe estar declarada comercializable para la Company.
+	Una categoría comercializable SIN costo determinado puede capturarse en Borrador (conserva las advertencias
+	y el bloqueo de formalización de ADR-0039)."""
+	if doc.is_new():
+		return
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+	prev = {r.name: (r.get("grade") or None) for r in (before.get("quotation_scope_items") or [])}
+	changed = [
+		row
+		for row in (doc.quotation_scope_items or [])
+		if row.name in prev and (row.get("grade") or None) != prev[row.name]
+	]
+	if not changed:
+		return
+	if doc.docstatus != 0:
+		frappe.throw(
+			_("No se puede cambiar la categoría de una actividad en una propuesta formalizada."),
+			title=_("Propuesta formalizada"),
+		)
+	from erpnext_proposals.erpnext_proposals.utils.configurator import get_commercial_grades
+
+	commercial = set(get_commercial_grades(doc.get("company")))
+	for row in changed:
+		g = row.get("grade")
+		if g and g not in commercial:
+			frappe.throw(
+				_("La categoría '{0}' no está habilitada como comercializable para la Company.").format(g),
+				title=_("Categoría no comercializable"),
+			)
+
+
 def _materialize_costing_rates(doc, force: bool = False) -> None:
 	"""Tarifa laboral por Scope Item desde Proposal Cost Matrix, persistida en la fila.
 
 	Idempotente por presencia de ``rate_source`` (marcador de materializado; ``costing_rate=0`` es un 0
-	legítimo, por eso el marcador es la fuente, no la tarifa). No escribe ``rate_locked`` (legacy)."""
-	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_designation_cost
+	legítimo, por eso el marcador es la fuente, no la tarifa). No escribe ``rate_locked`` (legacy).
 
+	ADR-0039: la tarifa se resuelve por **categoría** (``Employee Grade``) vía Proposal Cost Matrix de la
+	``Company`` de la Quotation (``get_category_cost``). Designation ya NO interviene en el costeo. Además de
+	las filas aún no materializadas, se re-resuelven las filas cuya **categoría cambió** en este guardado
+	(edición en Borrador); las demás se preservan (incluidos costos congelados de formalizados)."""
+	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_category_cost
+
+	company = doc.get("company")
+	regraded = _scope_rows_with_changed_grade(doc)
 	for row in doc.quotation_scope_items or []:
 		# Costeo/materialización: filas vendibles O internas de costo.
 		if not (row.include_in_proposal or row.is_internal_cost_task):
 			continue
-		if not force and row.get("rate_source"):
-			continue  # ya materializada — no recalcular
-		rate, source = get_designation_cost(row.designation)
+		if not force and row.get("rate_source") and row.name not in regraded:
+			continue  # ya materializada y sin cambio de categoría — no recalcular
+		rate, source = get_category_cost(company, row.get("grade"))
 		row.costing_rate = flt(rate)
 		row.rate_source = source
 

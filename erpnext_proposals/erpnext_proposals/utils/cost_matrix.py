@@ -7,310 +7,205 @@ from frappe.utils import flt, now_datetime
 
 from erpnext_proposals.erpnext_proposals.utils.permissions import assert_can_manage_proposals
 
+# ADR-0039: Proposal Cost Matrix es un DERIVADO de Employee.ctc, clavado por (Company, Employee Grade).
+# El costo representativo de categoría = promedio aritmético del ctc (costo/hora) de los empleados ACTIVOS
+# de esa (company, grade), cada empleado una vez. NO usa Activity Cost, salario ni Timesheets. No mezcla
+# empresas ni monedas (ctc en moneda ≠ base de la Company se excluye). Estados: ok / warning (1 empleado) /
+# incompleta (algún activo sin costo válido; el promedio parcial NO es definitivo) / sin_datos.
+
+
+def _base_currency(company: str | None) -> str | None:
+	return frappe.db.get_value("Company", company, "default_currency") if company else None
+
+
+def _groups_from_employees() -> dict:
+	"""{(company, grade): {"rates":[ctc...], "total":N}} de empleados ACTIVOS con company y grade.
+	Excluye del promedio a los de moneda inconsistente o ctc<=0, pero cuentan en ``total`` (→ incompleta)."""
+	groups: dict = {}
+	for e in frappe.get_all(
+		"Employee",
+		filters={"status": "Active"},
+		fields=["name", "company", "grade", "ctc", "salary_currency"],
+	):
+		if not e.grade or not e.company:
+			continue
+		g = groups.setdefault((e.company, e.grade), {"rates": [], "total": 0})
+		g["total"] += 1
+		base = _base_currency(e.company)
+		if e.salary_currency and base and e.salary_currency != base:
+			continue  # moneda inconsistente → no entra al promedio
+		if flt(e.ctc) > 0:
+			g["rates"].append(flt(e.ctc))
+	return groups
+
 
 @frappe.whitelist()
 def rebuild_cost_matrix() -> dict:
-	"""
-	Rebuilds Proposal Cost Matrix from employee cost data — UNA tarifa por Designation.
-
-	Activity Type dejó de ser una dimensión del costeo: la tarifa se agrega directamente por
-	``Designation`` desde las fuentes HR, con esta precedencia por Designation:
-	  1. Activity Cost  — tarifa explícita a nivel empleado
-	  2. Timesheet Detail — promedio histórico de timesheets reales
-	  3. Salary Structure Assignment — base/160h como proxy horario
-
-	No mezcla fuentes para la misma Designation. Actualiza en sitio (no vacía la tabla entre corridas)
-	y, al final, elimina filas legacy con ``activity_type`` (dimensión retirada) para que quede una sola
-	tarifa efectiva por Designation. Registra un Proposal Cost Matrix Log en cada cambio real de tarifa
-	y en el primer alta (old_rate=0). Devuelve un resumen.
-	"""
+	"""Reconstruye la matriz desde ``Employee.ctc`` por (Company, Employee Grade). Idempotente; conserva
+	``avg_billing_rate`` (venta) y el log histórico. No borra información comercial: las categorías que
+	quedaron sin empleados activos se marcan ``sin_datos`` (no se eliminan)."""
 	assert_can_manage_proposals()
-
 	run_id = _generate_run_id()
-	created = updated = skipped = logged = 0
-
-	# Retiro de filas legacy con activity_type (dimensión eliminada) ANTES de upsert, para dejar una sola
-	# tarifa por Designation. Guardado por existencia de columna: en un install fresco la columna nunca se
-	# crea (el DocType ya no la define); en installs existentes queda huérfana hasta su retiro físico.
-	if "activity_type" in frappe.db.get_table_columns("Proposal Cost Matrix"):
-		frappe.db.delete("Proposal Cost Matrix", {"activity_type": ["is", "set"]})
-
-	activity_rows = _fetch_activity_cost_data()
-	timesheet_rows = _fetch_timesheet_data()
-	salary_rows = _fetch_salary_data()
-
-	activity_desigs = {r.designation for r in activity_rows}
-	timesheet_desigs = {r.designation for r in timesheet_rows}
-	covered_by_upper = activity_desigs | timesheet_desigs
-
-	for row in activity_rows:
-		notes = _single_employee_note(row.employee_count)
-		c, u, l = _upsert(
-			designation=row.designation,
-			avg_costing_rate=flt(row.avg_costing_rate),
-			avg_billing_rate=flt(row.avg_billing_rate),
-			employee_count=int(row.employee_count or 0),
-			source="activity_cost",
-			status="warning" if row.employee_count == 1 else "ok",
-			notes=notes,
-			run_id=run_id,
-		)
+	created = updated = 0
+	groups = _groups_from_employees()
+	seen = set()
+	for (company, grade), g in groups.items():
+		valid = g["rates"]
+		total = g["total"]
+		if valid:
+			rate = sum(valid) / len(valid)
+			if len(valid) == total:
+				status = "warning" if len(valid) == 1 else "ok"
+				notes = _single_employee_note(len(valid))
+			else:
+				status = "incompleta"
+				notes = _("Categoría incompleta: {0} de {1} empleados activos sin costo válido").format(
+					total - len(valid), total
+				)
+		else:
+			rate, status = 0.0, "sin_datos"
+			notes = _("Sin costos válidos para la categoría")
+		c, u = _upsert_grade(company, grade, flt(rate), len(valid), status, notes)
 		created += c
 		updated += u
-		logged += l
-
-	for row in timesheet_rows:
-		if row.designation in activity_desigs:
-			skipped += 1
-			continue
-		notes = _single_employee_note(row.employee_count)
-		c, u, l = _upsert(
-			designation=row.designation,
-			avg_costing_rate=flt(row.avg_costing_rate),
-			avg_billing_rate=flt(row.avg_billing_rate),
-			employee_count=int(row.employee_count or 0),
-			source="timesheet",
-			status="warning" if row.employee_count == 1 else "ok",
-			notes=notes,
-			run_id=run_id,
-		)
-		created += c
-		updated += u
-		logged += l
-
-	for row in salary_rows:
-		if row.designation in covered_by_upper:
-			skipped += 1
-			continue
-		c, u, l = _upsert(
-			designation=row.designation,
-			avg_costing_rate=flt(row.avg_costing_rate),
-			avg_billing_rate=0.0,
-			employee_count=int(row.employee_count or 0),
-			source="salary",
-			status="warning",
-			notes=_("Proxy salarial (base/160h) — validar contra tarifa real"),
-			run_id=run_id,
-		)
-		created += c
-		updated += u
-		logged += l
-
-	frappe.db.sql(
-		"UPDATE `tabProposal Cost Matrix` SET status=%s WHERE avg_costing_rate = 0 OR avg_costing_rate IS NULL",
-		("sin_datos",),
-	)
-
-	frappe.db.commit()  # nosemgrep
-
-	return {
-		"created": created,
-		"updated": updated,
-		"skipped": skipped,
-		"logged": logged,
-		"run_id": run_id,
-	}
+		seen.add((company, grade))
+	# Categorías con fila pero sin empleados activos ahora → sin_datos (conservar fila y billing; no borrar).
+	for row in frappe.get_all(
+		"Proposal Cost Matrix",
+		filters={"grade": ["is", "set"]},
+		fields=["name", "company", "grade", "status"],
+	):
+		if (row.company, row.grade) not in seen and row.status != "sin_datos":
+			frappe.db.set_value(
+				"Proposal Cost Matrix",
+				row.name,
+				{
+					"avg_costing_rate": 0.0,
+					"employee_count": 0,
+					"status": "sin_datos",
+					"last_updated": now_datetime(),
+					"notes": _("Sin empleados activos en la categoría"),
+				},
+				update_modified=False,
+			)
+			updated += 1
+	frappe.db.commit()  # nosemgrep — reconstrucción explícita del derivado
+	return {"created": created, "updated": updated, "groups": len(groups), "run_id": run_id}
 
 
-def get_designation_cost(designation: str) -> tuple:
-	"""
-	Devuelve (costing_rate, source_label) para el costeo laboral: ``labor = estimated_hours x rate(Designation)``.
+def rebuild_cost_matrix_for(company: str, grade: str) -> None:
+	"""Recalcula SOLO la fila (company, grade) desde los empleados activos. Usado por los eventos
+	(Employee.on_update) para actualización automática sin reconstrucción total. Idempotente."""
+	if not company or not grade:
+		return
+	g = _groups_from_employees().get((company, grade))
+	if not g:
+		# ya no hay empleados activos en esa categoría → sin_datos si existe la fila (conserva billing/log)
+		name = frappe.db.get_value("Proposal Cost Matrix", {"company": company, "grade": grade}, "name")
+		if name and frappe.db.get_value("Proposal Cost Matrix", name, "status") != "sin_datos":
+			frappe.db.set_value(
+				"Proposal Cost Matrix",
+				name,
+				{
+					"avg_costing_rate": 0.0,
+					"employee_count": 0,
+					"status": "sin_datos",
+					"last_updated": now_datetime(),
+					"notes": _("Sin empleados activos en la categoría"),
+				},
+				update_modified=False,
+			)
+		return
+	valid, total = g["rates"], g["total"]
+	if valid:
+		rate = sum(valid) / len(valid)
+		if len(valid) == total:
+			status = "warning" if len(valid) == 1 else "ok"
+			notes = _single_employee_note(len(valid))
+		else:
+			status = "incompleta"
+			notes = _("Categoría incompleta: {0} de {1} empleados activos sin costo válido").format(
+				total - len(valid), total
+			)
+	else:
+		rate, status, notes = 0.0, "sin_datos", _("Sin costos válidos para la categoría")
+	_upsert_grade(company, grade, flt(rate), len(valid), status, notes)
 
-	Ruta única: ``Designation → Proposal Cost Matrix → avg_costing_rate``. Activity Type ya NO interviene
-	(sin match exacto por actividad, sin fallback a ``Activity Type.costing_rate``). Sin tarifa → ('sin_datos').
-	"""
-	if designation:
+
+def get_category_cost(company: str, grade: str) -> tuple:
+	"""(costing_rate, source) para el costeo laboral por categoría. Usable solo si la fila (company, grade)
+	está ``ok``/``warning``. ``incompleta``/``sin_datos`` → (0, estado): el promedio parcial NO es definitivo."""
+	if company and grade:
 		row = frappe.db.get_value(
 			"Proposal Cost Matrix",
-			{"designation": designation, "status": ["in", ["ok", "warning"]]},
+			{"company": company, "grade": grade, "status": ["in", ["ok", "warning"]]},
 			"avg_costing_rate",
 		)
 		if row:
 			return flt(row), "matrix"
-
+		st = frappe.db.get_value("Proposal Cost Matrix", {"company": company, "grade": grade}, "status")
+		if st:
+			return 0.0, st
 	return 0.0, "sin_datos"
 
 
 def is_matrix_populated() -> bool:
-	"""Returns True if the matrix has at least one usable row."""
 	return bool(frappe.db.count("Proposal Cost Matrix", {"status": ["in", ["ok", "warning"]]}))
 
 
 def get_matrix_last_updated():
-	"""Returns the oldest last_updated datetime in the matrix, or None."""
-	return frappe.db.get_value(
-		"Proposal Cost Matrix",
-		{},
-		"last_updated",
-		order_by="last_updated asc",
-	)
+	return frappe.db.get_value("Proposal Cost Matrix", {}, "last_updated", order_by="last_updated asc")
 
 
 # ── Private helpers ──────────────────────────────────────────────────────────
 
 
 def _generate_run_id() -> str:
-	"""Generates a unique run identifier. Format: REBUILD-YYYYMMDD-HHMMSS-XXXX."""
 	ts = now_datetime().strftime("%Y%m%d-%H%M%S")
 	suffix = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
 	return f"REBUILD-{ts}-{suffix}"
 
 
-def _log_rate_change(
-	designation: str,
-	old_rate: float,
-	new_rate: float,
-	source: str,
-	employee_count: int,
-	run_id: str,
-	notes: str,
-) -> None:
-	frappe.get_doc(
-		{
-			"doctype": "Proposal Cost Matrix Log",
-			"designation": designation,
-			"old_rate": flt(old_rate),
-			"new_rate": flt(new_rate),
-			"source": source,
-			"employee_count": employee_count,
-			"changed_on": now_datetime(),
-			"rebuild_run_id": run_id,
-			"notes": notes,
-		}
-	).insert(ignore_permissions=True)
-
-
-def _upsert(
-	designation: str,
-	avg_costing_rate: float,
-	avg_billing_rate: float,
-	employee_count: int,
-	source: str,
-	status: str,
-	notes: str,
-	run_id: str,
+def _upsert_grade(
+	company: str, grade: str, avg_costing_rate: float, employee_count: int, status: str, notes: str
 ) -> tuple:
-	"""Create or update la fila por Designation. Returns (created, updated, logged)."""
-	filters = {"designation": designation}
-
+	"""Create/update la fila por (company, grade). **Conserva ``avg_billing_rate``** (venta). Idempotente.
+	Returns (created, updated)."""
 	existing = frappe.db.get_value(
-		"Proposal Cost Matrix", filters, ["name", "avg_costing_rate"], as_dict=True
+		"Proposal Cost Matrix",
+		{"company": company, "grade": grade},
+		["name", "avg_costing_rate"],
+		as_dict=True,
 	)
 	now = now_datetime()
-
 	if existing:
-		old_rate = flt(existing.avg_costing_rate)
-		rate_changed = abs(old_rate - avg_costing_rate) > 0.01
-
-		update_values = {
+		changed = abs(flt(existing.avg_costing_rate) - avg_costing_rate) > 0.01
+		vals = {
 			"avg_costing_rate": avg_costing_rate,
-			"avg_billing_rate": avg_billing_rate,
 			"employee_count": employee_count,
-			"source": source,
 			"status": status,
 			"last_updated": now,
 			"notes": notes,
 		}
-		if rate_changed:
-			update_values["rate_changed_on"] = now
-
-		frappe.db.set_value("Proposal Cost Matrix", existing.name, update_values, update_modified=False)
-
-		if rate_changed:
-			_log_rate_change(designation, old_rate, avg_costing_rate, source, employee_count, run_id, notes)
-			return 0, 1, 1
-
-		return 0, 1, 0
-
-	doc = frappe.get_doc(
+		if changed:
+			vals["rate_changed_on"] = now
+		frappe.db.set_value("Proposal Cost Matrix", existing.name, vals, update_modified=False)
+		return 0, 1
+	frappe.get_doc(
 		{
 			"doctype": "Proposal Cost Matrix",
-			"designation": designation,
+			"company": company,
+			"grade": grade,
 			"avg_costing_rate": avg_costing_rate,
-			"avg_billing_rate": avg_billing_rate,
+			"avg_billing_rate": 0.0,
 			"employee_count": employee_count,
-			"source": source,
 			"status": status,
 			"last_updated": now,
 			"rate_changed_on": now,
 			"notes": notes,
 		}
-	)
-	doc.insert(ignore_permissions=True)
-
-	# Log first insert with old_rate=0
-	_log_rate_change(
-		designation,
-		0.0,
-		avg_costing_rate,
-		source,
-		employee_count,
-		run_id,
-		_("Primera vez") if not notes else f"{_('Primera vez')} — {notes}",
-	)
-	return 1, 0, 1
-
-
-def _fetch_activity_cost_data() -> list:
-	return frappe.db.sql(
-		"""
-        SELECT
-            e.designation,
-            AVG(ac.costing_rate) AS avg_costing_rate,
-            AVG(COALESCE(ac.billing_rate, 0)) AS avg_billing_rate,
-            COUNT(DISTINCT ac.employee) AS employee_count
-        FROM `tabActivity Cost` ac
-        INNER JOIN `tabEmployee` e ON e.name = ac.employee
-        WHERE e.status = 'Active'
-            AND e.designation IS NOT NULL
-            AND e.designation != ''
-            AND ac.costing_rate > 0
-        GROUP BY e.designation
-        """,
-		as_dict=True,
-	)
-
-
-def _fetch_timesheet_data() -> list:
-	return frappe.db.sql(
-		"""
-        SELECT
-            e.designation,
-            AVG(td.costing_rate) AS avg_costing_rate,
-            AVG(COALESCE(td.billing_rate, 0)) AS avg_billing_rate,
-            COUNT(DISTINCT ts.employee) AS employee_count
-        FROM `tabTimesheet Detail` td
-        INNER JOIN `tabTimesheet` ts ON ts.name = td.parent
-        INNER JOIN `tabEmployee` e ON e.name = ts.employee
-        WHERE e.status = 'Active'
-            AND e.designation IS NOT NULL
-            AND e.designation != ''
-            AND td.costing_rate > 0
-        GROUP BY e.designation
-        """,
-		as_dict=True,
-	)
-
-
-def _fetch_salary_data() -> list:
-	# Salary Structure Assignment requires HRMS — gracefully skip if not installed
-	if not frappe.db.table_exists("Salary Structure Assignment"):
-		return []
-	return frappe.db.sql(
-		"""
-        SELECT
-            ssa.designation,
-            AVG(ssa.base) / 160.0 AS avg_costing_rate,
-            COUNT(DISTINCT ssa.employee) AS employee_count
-        FROM `tabSalary Structure Assignment` ssa
-        WHERE ssa.docstatus = 1
-            AND ssa.designation IS NOT NULL
-            AND ssa.designation != ''
-            AND ssa.base > 0
-        GROUP BY ssa.designation
-        """,
-		as_dict=True,
-	)
+	).insert(ignore_permissions=True)
+	return 1, 0
 
 
 def _single_employee_note(count: int) -> str:

@@ -12,7 +12,9 @@
   "sow_print_format",
   "letter_head",
   "separate_cover_page",
-  "sections"
+  "sections",
+  "default_products_sb",
+  "template_items"
  ],
  "fields": [
   {
@@ -61,6 +63,18 @@
    "fieldtype": "Table",
    "label": "Sections",
    "options": "Proposal Template Section"
+  },
+  {
+   "fieldname": "default_products_sb",
+   "fieldtype": "Section Break",
+   "label": "Productos por defecto"
+  },
+  {
+   "description": "Items asociados a esta plantilla. Al incorporar uno de estos productos a una cotización que aún no tiene plantilla, el configurador la sugiere/selecciona automáticamente (si es la única aplicable; si hay varias, el vendedor elige). No añade Custom Fields a Item.",
+   "fieldname": "template_items",
+   "fieldtype": "Table",
+   "label": "Default Products",
+   "options": "Proposal Template Item"
   }
  ],
  "links": [],

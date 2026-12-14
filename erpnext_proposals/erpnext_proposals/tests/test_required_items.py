@@ -28,7 +28,7 @@ from erpnext_proposals.erpnext_proposals.utils.quotation import (
 TEMPLATE = "_Test RI Template"
 BPL = "_Test RI Buying PL"
 ACT = "_Test RI Activity"
-DESIG = "_Test RI Perfil"
+GRADE = "_Test RI Perfil"
 PHASE = "_RI_PHASE"
 
 # Items (todos genéricos).
@@ -85,21 +85,35 @@ class TestRequiredItems(unittest.TestCase):
 		cls._prev_bpl = frappe.db.get_single_value("Buying Settings", "buying_price_list")
 		frappe.db.set_single_value("Buying Settings", "buying_price_list", BPL)
 
-		# Costeo por Designation (ruta única): tarifa en Proposal Cost Matrix por Designation.
-		if not frappe.db.exists("Designation", DESIG):
-			frappe.get_doc({"doctype": "Designation", "designation_name": DESIG}).insert(
-				ignore_permissions=True
-			)
-		if not frappe.db.exists("Proposal Cost Matrix", {"designation": DESIG}):
-			frappe.get_doc(
-				{
-					"doctype": "Proposal Cost Matrix",
-					"designation": DESIG,
-					"avg_costing_rate": 100,
-					"status": "ok",
-					"notes": "_RI",
-				}
-			).insert(ignore_permissions=True)
+		# Costeo por CATEGORÍA con DATOS REALES (ADR-0039): la fila de Proposal Cost Matrix la produce el
+		# MECANISMO REAL (Employee.ctc → on_update → promedio por (Company, Grade)); NO se fuerza estado/tarifa.
+		# Un empleado activo con ctc=100 → avg=100. Hermético: al existir el empleado, un rebuild de otra clase
+		# recalcula la misma tarifa (nunca sin_datos).
+		cls.gender = frappe.db.get_value("Gender", {}, "name") or _ensure_gender()
+		cls._ri_emps = []
+		if not frappe.db.exists("Employee Grade", GRADE):
+			frappe.get_doc({"doctype": "Employee Grade", "__newname": GRADE}).insert(ignore_permissions=True)
+		for _prev in frappe.get_all(
+			"Employee",
+			{"grade": GRADE, "company": cls.company, "first_name": ["like", "_RILAB%"]},
+			pluck="name",
+		):
+			frappe.db.delete("Activity Cost", {"employee": _prev})
+			frappe.delete_doc("Employee", _prev, force=True, ignore_permissions=True)
+		_emp = frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": "_RILAB " + frappe.generate_hash(length=6),
+				"company": cls.company,
+				"status": "Active",
+				"gender": cls.gender,
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"grade": GRADE,
+				"ctc": 100,
+			}
+		).insert(ignore_permissions=True)
+		cls._ri_emps.append(_emp.name)
 
 		# Proposal Phase (requerida para crear Project desde el scope).
 		if not frappe.db.exists("Proposal Phase", PHASE):
@@ -181,6 +195,16 @@ class TestRequiredItems(unittest.TestCase):
 				frappe.delete_doc("Quotation", name, force=True, ignore_permissions=True)
 		for code in frappe.get_all("Scope Item", filters={"code": ["like", "_RI_%"]}, pluck="name"):
 			frappe.delete_doc("Scope Item", code, force=True, ignore_permissions=True)
+		for _e in getattr(cls, "_ri_emps", []):
+			frappe.db.delete("Activity Cost", {"employee": _e})
+			if frappe.db.exists("Employee", _e):
+				frappe.delete_doc("Employee", _e, force=True, ignore_permissions=True)
+		frappe.db.delete("Proposal Cost Matrix", {"grade": GRADE})
+		if frappe.db.exists("Employee Grade", GRADE):
+			try:
+				frappe.delete_doc("Employee Grade", GRADE, force=True, ignore_permissions=True)
+			except Exception:
+				pass
 		if getattr(cls, "_prev_bpl", None) is not None:
 			frappe.db.set_single_value("Buying Settings", "buying_price_list", cls._prev_bpl)
 		cleanup_fiscal_year(getattr(cls, "_fy", None))
@@ -200,7 +224,7 @@ class TestRequiredItems(unittest.TestCase):
 				"enabled": 1,
 				"visible_in_proposal": 1,
 				"estimated_hours": hours,
-				"default_designation": DESIG,
+				"default_grade": GRADE,
 				"phase": PHASE,
 				"erpnext_item": item,
 			}
@@ -466,6 +490,12 @@ def _action(doc, state, next_state):
 	return frappe.db.get_value(
 		"Workflow Transition", {"parent": wf, "state": state, "next_state": next_state}, "action"
 	)
+
+
+def _ensure_gender():
+	if not frappe.db.exists("Gender", "Other"):
+		frappe.get_doc({"doctype": "Gender", "gender": "Other"}).insert(ignore_permissions=True)
+	return "Other"
 
 
 if __name__ == "__main__":

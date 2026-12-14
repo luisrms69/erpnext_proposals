@@ -56,9 +56,9 @@
   },
   {
    "columns": 1,
-   "default": "1",
+   "default": "0",
    "depends_on": "eval:doc.economic_behavior=='recurring'",
-   "description": "Cada cuántos intervalos se genera el cargo (p. ej. Month + 1 = mensual; Month + 3 = trimestral).",
+   "description": "Cada cuántos intervalos se genera el cargo (p. ej. Month + 1 = mensual; Month + 3 = trimestral). Solo aplica a cargos recurrentes.",
    "fieldname": "interval_count",
    "fieldtype": "Int",
    "label": "Cada N intervalos"

@@ -44,7 +44,17 @@ fixtures = [
 			[
 				"dt",
 				"in",
-				["Quotation", "Task", "Item", "Quotation Item", "File", "Print Format", "Subscription"],
+				[
+					"Quotation",
+					"Task",
+					"Item",
+					"Item Group",
+					"Quotation Item",
+					"Sales Order Item",
+					"File",
+					"Print Format",
+					"Subscription",
+				],
 			],
 			[
 				"fieldname",
@@ -125,6 +135,10 @@ fixtures = [
 					"proposal_data_section",
 					"proposal_data_col",
 					"proposal_quotation",
+					"proposal_capture_profile",
+					"proposal_manufacturer",
+					"proposal_manufacturer_part_no",
+					"proposal_supplier",
 				],
 			],
 		],
@@ -208,8 +222,9 @@ app_include_js = ["/assets/erpnext_proposals/js/proposal_print_format.js"]
 
 # include js in doctype views
 doctype_js = {
-	"Quotation": "public/js/quotation.js",
-	"Sales Order": "public/js/sales_order.js",
+	"Quotation": ["public/js/quotation.js", "public/js/quotation_configurator.js"],
+	"Sales Order": ["public/js/sales_order.js", "public/js/sop_configurator.js"],
+	"Purchase Order": "public/js/sop_configurator.js",
 	"Item": "public/js/item.js",
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
@@ -312,7 +327,10 @@ doc_events = {
 			"erpnext_proposals.erpnext_proposals.utils.quotation.on_quotation_before_insert",
 			"erpnext_proposals.erpnext_proposals.utils.quotation_contact.set_proposal_contact",
 		],
-		"before_validate": "erpnext_proposals.erpnext_proposals.utils.quotation_tax.apply_fiscal_taxes",
+		"before_validate": [
+			"erpnext_proposals.erpnext_proposals.utils.cost_center.autofill_proposal_cost_center",
+			"erpnext_proposals.erpnext_proposals.utils.quotation_tax.apply_fiscal_taxes",
+		],
 		"validate": [
 			"erpnext_proposals.erpnext_proposals.utils.quotation.on_quotation_validate",
 			"erpnext_proposals.erpnext_proposals.utils.workflow_validations.on_quotation_validate_workflow",
@@ -327,6 +345,12 @@ doc_events = {
 	"Sales Order": {
 		"validate": "erpnext_proposals.erpnext_proposals.utils.sales_order.on_sales_order_validate",
 		"on_submit": "erpnext_proposals.erpnext_proposals.utils.sales_order.on_sales_order_submit",
+	},
+	# Continuidad de identidad del producto hacia la compra (ADR-0038): propaga fabricante / No. de parte
+	# desde el renglón de Orden de Venta de origen a los campos nativos del renglón de Orden de Compra
+	# (fill-if-empty). Ver utils/purchase_order.py.
+	"Purchase Order": {
+		"validate": "erpnext_proposals.erpnext_proposals.utils.purchase_order.map_identity_from_sales_order",
 	},
 	# Candado de Print Formats históricos: una vez que un formato quedó guardado en
 	# `proposal_effective_print_format` de una propuesta congelada, se protege contra cambios de
@@ -359,6 +383,30 @@ doc_events = {
 	"Subscription": {
 		"validate": "erpnext_proposals.erpnext_proposals.utils.subscription.validate_subscription_proposal_links",
 		"before_update_after_submit": "erpnext_proposals.erpnext_proposals.utils.subscription.validate_subscription_proposal_links",
+	},
+	# Propagación del costo laboral (ADR-0039): Employee.ctc (SSOT, costo/hora) → Activity Cost (derivado)
+	# para que Timesheets lo resuelva nativo. on_update cubre alta, edición de ctc, cambio de grade/status y
+	# los employee.save() de Employee Promotion (submit/cancel). Ver utils/labor_cost.py.
+	"Employee": {
+		"on_update": "erpnext_proposals.erpnext_proposals.utils.labor_cost.propagate_employee_cost",
+	},
+	# Nuevo Activity Type → crear su Activity Cost para los empleados activos con ctc>0 (mismo costo/hora).
+	"Activity Type": {
+		"after_insert": "erpnext_proposals.erpnext_proposals.utils.labor_cost.propagate_new_activity_type",
+	},
+	# Anti-deriva: fuerza costing_rate=Employee.ctc para empleados gestionados en cada guardado de Activity
+	# Cost (conserva billing_rate). Mantiene Activity Cost consistente con el SSOT ante edición manual.
+	"Activity Cost": {
+		"validate": "erpnext_proposals.erpnext_proposals.utils.labor_cost.enforce_activity_cost_rate",
+	},
+	# Guard de costo de ejecución (ADR-0039): el borrador se guarda aunque falte el costo (advertencia), pero
+	# NO se formaliza con costo laboral indeterminado/0 o moneda incompatible. before_validate recupera/forza
+	# el costo individual (anti-enmascaramiento de tarifa genérica; recupera tras corregir ctc sin recapturar);
+	# before_submit bloquea. Solo borrador; no toca formalizados. Ver utils/labor_cost.py.
+	"Timesheet": {
+		"before_validate": "erpnext_proposals.erpnext_proposals.utils.labor_cost.timesheet_recover_costs",
+		"validate": "erpnext_proposals.erpnext_proposals.utils.labor_cost.timesheet_warn_pending_cost",
+		"before_submit": "erpnext_proposals.erpnext_proposals.utils.labor_cost.timesheet_block_submit_without_cost",
 	},
 }
 
@@ -465,3 +513,10 @@ extend_doctype_class = {
 # {"item_titles": [str,...], "template_title": str|None}. erpnext_proposals NO define taxonomía: solo
 # orquesta y aporta el fallback "Propuesta comercial" (ver utils.quotation.suggest_proposal_title).
 proposal_title_classifiers = []
+
+# Hook EXTENSIBLE — perfiles de captura del configurador comercial (ADR-0038). Otras apps registran aquí
+# dotted-paths de callables que devuelven handlers declarativos para capturar líneas de un catálogo
+# especializado (perfil "externo"), p. ej. un catálogo externo con su propio diálogo. Cada handler:
+# {"profile": <clave>, "item_group": <Item Group del catálogo>, "label": str, "dialog": <ruta whitelisted>}.
+# El núcleo NO conoce catálogos concretos: solo agrega y expone (ver utils.configurator.get_capture_profile_handlers).
+proposal_capture_profiles = []

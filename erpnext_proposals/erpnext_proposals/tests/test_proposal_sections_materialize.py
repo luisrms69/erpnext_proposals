@@ -280,3 +280,73 @@ class TestProposalSectionsMaterialize(unittest.TestCase):
 		self.assertIn(OPT_MARK, opt["content"], "Copia el contenido del maestro opcional")
 		self.assertEqual(opt["sequence"], 640, "Conserva la sequence del Template")
 		self.assertEqual([r["sequence"] for r in rows], sorted(r["sequence"] for r in rows))
+
+	# ── incorporación INCREMENTAL de opcionales tras la materialización inicial (punto 22) ──────────
+	# Al seleccionar una opcional DESPUÉS de materializar, un guardado normal la incorpora sin regenerar
+	# el contenido existente, sin duplicar y sin eliminar al deseleccionar.
+
+	def test_11_optional_incorporated_after_initial_materialization(self):
+		q = self._make_draft(select_optional=False)
+		self.assertNotIn(
+			OPT_SECTION,
+			[r["proposal_section"] for r in self._rows(q.name)],
+			"Parte sin la opcional materializada",
+		)
+		doc = frappe.get_doc("Quotation", q.name)
+		# Edición manual de la fila base: debe sobrevivir a la incorporación de la nueva opcional.
+		base_row = next(r for r in doc.proposal_sections if r.proposal_section == SECTION)
+		base_row.content = "<p>EDICIÓN QUE DEBE SOBREVIVIR.</p>"
+		doc.append("proposal_optional_sections", {"proposal_section": OPT_SECTION})
+		doc.save(ignore_permissions=True)
+
+		rows = self._rows(q.name)
+		refs = [r["proposal_section"] for r in rows]
+		self.assertIn(OPT_SECTION, refs, "La opcional seleccionada tras la materialización se incorpora")
+		base = next(r for r in rows if r["proposal_section"] == SECTION)
+		self.assertIn(
+			"DEBE SOBREVIVIR", base["content"], "El contenido editado existente se conserva íntegro"
+		)
+		opt = next(r for r in rows if r["proposal_section"] == OPT_SECTION)
+		self.assertIn(OPT_MARK, opt["content"], "La nueva fila copia el contenido efectivo del maestro")
+		self.assertEqual(opt["sequence"], 640, "Respeta la sequence definida en el Template")
+
+	def test_12_incorporation_idempotent_no_duplicates(self):
+		q = self._make_draft(select_optional=False)
+		doc = frappe.get_doc("Quotation", q.name)
+		doc.append("proposal_optional_sections", {"proposal_section": OPT_SECTION})
+		doc.save(ignore_permissions=True)
+		# Guardados posteriores no re-agregan (dedup por proposal_section).
+		frappe.get_doc("Quotation", q.name).save(ignore_permissions=True)
+		frappe.get_doc("Quotation", q.name).save(ignore_permissions=True)
+
+		refs = [r["proposal_section"] for r in self._rows(q.name)]
+		self.assertEqual(refs.count(OPT_SECTION), 1, "No se duplica la opcional tras múltiples guardados")
+		self.assertEqual(refs.count(SECTION), 1, "La base tampoco se duplica")
+
+	def test_13_deselect_does_not_remove_materialized_section(self):
+		q = self._make_draft(select_optional=True)
+		self.assertIn(OPT_SECTION, [r["proposal_section"] for r in self._rows(q.name)])
+		doc = frappe.get_doc("Quotation", q.name)
+		doc.set("proposal_optional_sections", [])  # deseleccionar la opcional
+		doc.save(ignore_permissions=True)
+		self.assertIn(
+			OPT_SECTION,
+			[r["proposal_section"] for r in self._rows(q.name)],
+			"Deseleccionar NO elimina una sección ya materializada (solo se agrega, nunca se quita)",
+		)
+
+	def test_14_incorporated_optional_ordered_by_sequence(self):
+		q = self._make_draft(select_optional=False)
+		doc = frappe.get_doc("Quotation", q.name)
+		doc.append("proposal_optional_sections", {"proposal_section": OPT_SECTION})
+		doc.save(ignore_permissions=True)
+
+		doc = frappe.get_doc("Quotation", q.name)
+		by_idx = [r.proposal_section for r in sorted(doc.proposal_sections, key=lambda r: r.idx)]
+		by_seq = [r.proposal_section for r in sorted(doc.proposal_sections, key=lambda r: r.sequence or 0)]
+		self.assertEqual(
+			by_idx,
+			by_seq,
+			"idx sigue a sequence: la nueva sección cae en su posición semántica (preview y PDF)",
+		)
+		self.assertEqual(by_seq, [SECTION, OPT_SECTION], "SECTION (seq 10) antes de OPT_SECTION (seq 640)")

@@ -2,6 +2,64 @@
 
 ## [No liberado]
 
+### Added — Configurador comercial integral (ADR-0038)
+
+Implementación del configurador comercial descrito en el ADR-0038, **genérico e independiente de cualquier
+organización** y con **máxima reutilización** de las capacidades existentes. Núcleo probado por tests:
+
+- **Núcleo económico «un costo, un origen»** (`utils/configurator.py`): precio por **margen BRUTO**
+  (`precio = ROUNDUP(costo / (1 − margen), 2)` → 100 con 25 % = 133.34), **distinto** del markup nativo de
+  ERPNext; escribe el campo nativo `rate` y el margen lo deriva el motor económico existente.
+- **Perfiles de captura** (Producto / Servicio profesional / Bolsa de horas / Catálogo externo /
+  Convencional) resueltos por herencia **Item → Item Group → raíz comercial de la Company → Convencional**;
+  nuevos Custom Fields `proposal_capture_profile` (Item, Item Group) y `commercial_root_item_group` en
+  Proposal Settings. El perfil es independiente del comportamiento económico (recurrencia).
+- **Registro extensible** de catálogos externos por el hook `proposal_capture_profiles` (mismo patrón que
+  `proposal_title_classifiers`): el núcleo no conoce catálogos concretos.
+- **Modos de cantidad** `fijo` / `proporcional` / `particular` para costos externos (Item requerido, con
+  `base_qty` en la regla) **y** para actividades/alcance (`quantity_mode` en Scope Item: escala las horas
+  por la cantidad de la línea al sembrar y en el resync — recálculo proporcional desde el valor base;
+  particular conservado). Default `fijo` = comportamiento histórico.
+- **Configuradores de servicio profesional y bolsa de horas** (`add_service` / `add_hours_bundle`,
+  probados): línea + actividades (perfil = Designation + horas, costo de mano de obra por matriz de
+  costos) + costos externos (required items) + condiciones económicas por línea (excepción); la bolsa usa
+  `qty = horas comercializadas` y su alcance se vuelve Tasks al ganar (seguimiento por Timesheets).
+- **Continuidad de identidad del producto Quotation → OV → OC** (**probada por tests**): fabricante y
+  No. de parte (`proposal_manufacturer`, `proposal_manufacturer_part_no` en Quotation Item / Sales Order
+  Item, `proposal_supplier` en Quotation Item) viajan nativamente a la OV y se propagan (fill-if-empty) a
+  los campos **nativos** `manufacturer` / `manufacturer_part_no` del renglón de compra.
+- **Captura del despachador** (`utils/capture.py`, probado): navegación de la jerarquía comercial
+  (`commercial_tree` / `items_in_group`), resolución de perfil + handler externo (`resolve_profile`),
+  precio/margen (`compute_price` / `compute_margin`) y **captura múltiple de productos** (`add_products`)
+  con valores comunes + excepción por línea + precio directo, identidad particular y congelamiento de
+  costo **multimoneda** (ADR-0024), sin duplicar el costo.
+- **Despachador general en el formulario** (`public/js/quotation_configurator.js`): botón «Agregar
+  producto o servicio» que navega la familia, resuelve el perfil y presenta el mecanismo de captura;
+  para productos abre la captura múltiple; para un catálogo externo **despacha al handler registrado**
+  (sin duplicar su botón propio).
+- Integra un catálogo externo (apps privadas) por el nuevo mecanismo de extensión y reutiliza el motor
+  de margen genérico (fuente única del redondeo comercial). Regulariza la navegación de ADR-0027..0038 en mkdocs.
+- **Continuidad operativa a adquisición y compra** (ADR-0038 punto 5, **probada**): al ganar, cada
+  componente externo (`Proposal Required Item` sin alcance) genera una actividad operativa
+  «Aprovisionar — <item>» en el Project (ancla del requerimiento; `hours=0`, sin duplicar costo). La
+  identidad particular del componente vive en Proposal Required Item (DocType propio): `manufacturer`,
+  `manufacturer_part_no`, `supplier`, `description`, `source_item_row` (renglón de origen). `utils/purchasing.py`
+  convierte el requerimiento en **Material Request nativa (Purchase)** y de ahí en **Orden de Compra nativa**
+  (operador-triggered, sin auto-MR ni proceso paralelo), preservando identidad, **proveedor sugerido** y
+  **trazabilidad por renglón** (Project + enlace nativo `material_request_item` + marcador `[PRI:<fila>]`).
+  Respeta permisos nativos, valida estado/Project e **impide duplicados**. Continuidad a **facturación nativa**
+  (OV → Factura: cantidad/importe/descripción/referencia) y **bolsa de horas → Tasks → Timesheet**, probadas.
+- **Reutilización desde Orden de Venta y Orden de Compra sin Quotation previa** (ADR-0038 punto 6,
+  **probado**): la captura es document-agnostic. `add_to_sales_order` aplica la semántica de **venta**
+  (precio por margen bruto + identidad particular en los CF `proposal_manufacturer`/`proposal_manufacturer_part_no`
+  del Sales Order Item); `add_to_purchase_order` aplica la semántica de **compra** (precio = costo, **sin
+  margen comercial** — concepto de venta que no corresponde a compra; identidad en los campos **nativos**
+  `manufacturer`/`manufacturer_part_no`). Reutiliza navegación/perfiles y el motor económico solo donde
+  aplica, sin dependencias de Quotation ni duplicar su motor económico/alcance. Botones del configurador en
+  los formularios de OV y OC (`public/js/sop_configurator.js`).
+- Requiere `bench migrate` (7 Custom Fields nativos + campos de Proposal Settings / reglas / Scope Item /
+  Proposal Required Item) y `bench build` (JS).
+
 ### Added — Motivo de rechazo obligatorio + notificación al autor (ADR-0037)
 
 Al **Rechazar** una propuesta (y «Rechazar por Cliente») el aprobador **captura el motivo de forma

@@ -1,6 +1,8 @@
 import frappe
 from frappe import _
-from frappe.utils import flt
+
+# ADR-0039: la Proposal Cost Matrix se clava por (Company, Employee Grade). Este reporte (nombre histórico
+# "…por Designation") muestra ahora el costo representativo por **categoría** (Employee Grade) y Company.
 
 
 def execute(filters=None):
@@ -10,11 +12,18 @@ def execute(filters=None):
 def _get_columns():
 	return [
 		{
-			"label": _("Designation"),
-			"fieldname": "designation",
+			"label": _("Company"),
+			"fieldname": "company",
 			"fieldtype": "Link",
-			"options": "Designation",
+			"options": "Company",
 			"width": 160,
+		},
+		{
+			"label": _("Categoría (Employee Grade)"),
+			"fieldname": "grade",
+			"fieldtype": "Link",
+			"options": "Employee Grade",
+			"width": 180,
 		},
 		{
 			"label": _("Costo/hora"),
@@ -35,16 +44,10 @@ def _get_columns():
 			"width": 80,
 		},
 		{
-			"label": _("Fuente"),
-			"fieldname": "source",
-			"fieldtype": "Data",
-			"width": 110,
-		},
-		{
 			"label": _("Estado"),
 			"fieldname": "status",
 			"fieldtype": "Data",
-			"width": 80,
+			"width": 90,
 		},
 		{
 			"label": _("Última Actualización"),
@@ -71,28 +74,28 @@ def _get_data(filters: dict) -> list:
 	conditions = []
 	values = {}
 
-	if filters.get("designation"):
-		conditions.append("designation = %(designation)s")
-		values["designation"] = filters["designation"]
+	if filters.get("company"):
+		conditions.append("company = %(company)s")
+		values["company"] = filters["company"]
+
+	if filters.get("grade"):
+		conditions.append("grade = %(grade)s")
+		values["grade"] = filters["grade"]
 
 	if filters.get("status"):
 		conditions.append("status = %(status)s")
 		values["status"] = filters["status"]
 
-	if filters.get("source"):
-		conditions.append("source = %(source)s")
-		values["source"] = filters["source"]
-
 	query = """
 		SELECT
-			designation,
+			company, grade,
 			avg_costing_rate, avg_billing_rate, employee_count,
-			source, status, last_updated, rate_changed_on, notes
+			status, last_updated, rate_changed_on, notes
 		FROM `tabProposal Cost Matrix`
 	"""
 	if conditions:
 		query += " WHERE " + " AND ".join(conditions)
-	query += " ORDER BY designation"
+	query += " ORDER BY company, grade"
 
 	rows = frappe.db.sql(query, values=values, as_dict=True)
 

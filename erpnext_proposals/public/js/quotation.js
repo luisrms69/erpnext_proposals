@@ -309,6 +309,14 @@ function generate_pdf(frm, generate_fn) {
 
 frappe.ui.form.on("Quotation", {
 	onload(frm) {
+		// ADR-0039: el selector de Categoría (Employee Grade) en la tabla de actividades ofrece SOLO las
+		// categorías comercializables de la Company (misma fuente que el configurador). La validación real es
+		// server-side (_validate_scope_grade_changes); este filtro es la ayuda de captura. Edición solo en Borrador.
+		frm.set_query("grade", "quotation_scope_items", () => ({
+			query: "erpnext_proposals.erpnext_proposals.utils.configurator.commercial_grade_query",
+			filters: { company: frm.doc.company },
+		}));
+
 		// Reload attachments when server signals PDFs are ready (after_commit)
 		frappe.realtime.on("erpnext_proposals_pdfs_attached", (data) => {
 			if (frm.doctype === data.doctype && frm.docname === data.name) {
@@ -1137,17 +1145,42 @@ function render_economic_summary(frm) {
 				[__("Total"), _fmt_money(c.total, cur), "100%"],
 			]);
 			const sv = s.servicios;
-			const servicios = _ep_econ_block(__("Indicadores de servicios"), [
-				[__("Horas estimadas"), flt(sv.horas_estimadas).toFixed(1)],
-				[
-					__("Costo prom./hora"),
-					sv.costo_promedio_hora == null ? na : _fmt_money(sv.costo_promedio_hora, cur),
-				],
+			const incompleto = sv.costo_especialistas_incompleto
+				? " ⚠️ " +
+				  __("incompleto: {0} actividad(es) sin tarifa", [sv.actividades_sin_tarifa])
+				: "";
+			const comercial = _ep_econ_block(__("Comercial (facturable)"), [
+				[__("Horas comercializadas"), flt(sv.horas_comercializadas).toFixed(1)],
 				[
 					__("Precio prom./hora"),
-					sv.precio_promedio_hora == null
+					sv.precio_promedio_hora_comercializada == null
 						? na
-						: _fmt_money(sv.precio_promedio_hora, cur),
+						: _fmt_money(sv.precio_promedio_hora_comercializada, cur),
+				],
+				[
+					__("Costo prom./hora especialistas") + incompleto,
+					sv.costo_promedio_hora_especialistas == null
+						? na
+						: _fmt_money(sv.costo_promedio_hora_especialistas, cur),
+				],
+			]);
+			const soporte = _ep_econ_block(__("Soporte (no facturable)"), [
+				[__("Horas de soporte"), flt(sv.horas_soporte).toFixed(1)],
+				[
+					__("Costo prom./hora de soporte"),
+					sv.costo_promedio_hora_soporte == null
+						? na
+						: _fmt_money(sv.costo_promedio_hora_soporte, cur),
+				],
+			]);
+			const ejecucion = _ep_econ_block(__("Mano de obra (ejecución)"), [
+				[__("Horas totales de ejecución"), flt(sv.horas_totales_ejecucion).toFixed(1)],
+				[__("Costo total mano de obra"), _fmt_money(sv.costo_total_mano_obra, cur)],
+				[
+					__("Costo prom./hora de ejecución"),
+					sv.costo_promedio_hora_ejecucion == null
+						? na
+						: _fmt_money(sv.costo_promedio_hora_ejecucion, cur),
 				],
 			]);
 			const dirty = frm.is_dirty()
@@ -1160,7 +1193,7 @@ function render_economic_summary(frm) {
 				`<summary style="cursor:pointer;font-weight:600">${__(
 					"Resumen económico"
 				)}</summary>` +
-				`<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">${resumen}${costo}${servicios}</div>` +
+				`<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">${resumen}${costo}${comercial}${soporte}${ejecucion}</div>` +
 				dirty +
 				`</details>`;
 			$(html).insertBefore(grid);

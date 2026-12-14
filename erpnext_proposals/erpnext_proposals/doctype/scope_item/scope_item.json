@@ -12,7 +12,9 @@
   "phase",
   "section_effort",
   "estimated_hours",
+  "quantity_mode",
   "default_designation",
+  "default_grade",
   "default_assignee",
   "section_items",
   "erpnext_items",
@@ -73,11 +75,26 @@
    "description": "Horas base estándar de esta actividad. Se utilizan como punto de partida para el costeo y la planeación de la propuesta."
   },
   {
+   "fieldname": "quantity_mode",
+   "fieldtype": "Select",
+   "label": "Modo de cantidad",
+   "default": "fijo",
+   "options": "fijo\nproporcional\nparticular",
+   "description": "Escalamiento de las horas de esta actividad respecto a la cantidad de la línea que la dispara (ADR-0038): «fijo» = horas base tal cual (comportamiento histórico); «proporcional» = horas base x cantidad de la línea (p. ej. una configuración por equipo); «particular» = horas 0 al materializar (la preventa las captura por propuesta). Se evalúa al sembrar el alcance."
+  },
+  {
    "fieldname": "default_designation",
    "fieldtype": "Link",
-   "label": "Default Designation",
+   "label": "Default Designation (histórico)",
    "options": "Designation",
-   "description": "Puesto que ejecuta esta actividad. Determina la tarifa de costo (matriz de costos por Designation). Valor por defecto; la propuesta trabaja sobre su copia."
+   "description": "Deprecado (ADR-0039): el perfil de costeo es la categoría (Employee Grade), ver default_grade. Se conserva para catálogos históricos."
+  },
+  {
+   "fieldname": "default_grade",
+   "fieldtype": "Link",
+   "label": "Categoría por defecto (Employee Grade)",
+   "options": "Employee Grade",
+   "description": "Categoría de cotización que ejecuta esta actividad. Determina la tarifa de costo representativa (Proposal Cost Matrix por Company + Employee Grade). Valor por defecto; la propuesta trabaja sobre su copia."
   },
   {
    "fieldname": "default_assignee",
