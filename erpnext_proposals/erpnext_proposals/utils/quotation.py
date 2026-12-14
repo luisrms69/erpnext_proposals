@@ -149,9 +149,13 @@ def on_quotation_validate(doc, method=None):
 	# ocurrencia `(source_row, scope_item)`. Asignar el name nativo AHORA, antes de materializar.
 	_assign_pending_required_item_names(doc)
 	_generate_scope_items(doc)
+	# ADR-0039: validación server-side de los cambios de CATEGORÍA (grade) editados en el grid de actividades
+	# (inmutabilidad de formalizados + categoría comercializable), antes de materializar. No depende del JS.
+	_validate_scope_grade_changes(doc)
 	# Economía materializada en Draft (patrón nativo): tarifas laborales, costos externos y comportamiento
 	# económico se resuelven y persisten en las filas AÚN NO materializadas. Un guardado normal no recalcula
-	# ni consulta masters; cambios posteriores NO se propagan (reaplicar es explícito vía resync).
+	# ni consulta masters; cambios posteriores NO se propagan (reaplicar es explícito vía resync). Excepción
+	# ADR-0039: una fila cuya CATEGORÍA cambió en este guardado SÍ se re-materializa (ver _materialize_costing_rates).
 	_materialize_economics(doc)
 	# Alt 4: SEMBRAR el plazo contractual como VALOR INICIAL (solo al crear y si está vacío), ya con los
 	# compromisos materializados. Nunca sobrescribe un plazo existente ni uno provisto por la preventa.
@@ -302,6 +306,7 @@ _SCOPE_GEN_FIELDS = (
 	"deliverable",
 	"phase",
 	"default_designation",
+	"default_grade",
 	"estimated_hours",
 	"quantity_mode",
 	"visible_in_proposal",
@@ -842,6 +847,7 @@ def _append_one_scope(doc, si, src: dict, existing: set, dep_codes: dict) -> int
 			"deliverable": si.deliverable,
 			"phase": si.phase,
 			"designation": si.default_designation,
+			"grade": si.get("default_grade"),
 			"estimated_hours": _scaled_scope_hours(si, src),
 			# Valor inicial de include_in_proposal desde el catálogo (visible_in_proposal). Después es
 			# propiedad de la propuesta; el resync NO lo sobrescribe.
@@ -966,6 +972,7 @@ _CATALOG_CONTROLLED_FIELDS = (
 	"deliverable",
 	"phase",
 	"designation",
+	"grade",
 	"estimated_hours",
 	"is_internal_cost_task",
 	# Planeación PMO congelada — el resync explícito en Borrador la refresca desde el catálogo.
@@ -1001,6 +1008,7 @@ def _catalog_rows_for_items(item_codes: list) -> dict:
 			"deliverable",
 			"phase",
 			"default_designation",
+			"default_grade",
 			"estimated_hours",
 			"quantity_mode",
 			"is_internal_cost_task",
@@ -1027,6 +1035,7 @@ def _catalog_rows_for_items(item_codes: list) -> dict:
 				"deliverable": si.deliverable,
 				"phase": si.phase,
 				"designation": si.default_designation,
+				"grade": si.get("default_grade"),
 				"estimated_hours": si.estimated_hours,
 				# Modo de cantidad (ADR-0038): el resync recalcula las horas proporcionales desde el valor
 				# base por la cantidad vigente de la fila origen (ver bucle de aplicación).
@@ -1526,20 +1535,81 @@ def _materialize_economics(
 	_materialize_economic_behavior(doc, behavior)
 
 
+def _scope_rows_with_changed_grade(doc) -> set:
+	"""Nombres de filas de ``quotation_scope_items`` cuya ``grade`` cambió respecto al último estado guardado
+	(edición en Borrador). Vacío en documentos nuevos o formalizados. Permite recalcular SOLO las categorías
+	editadas en un guardado normal, sin tocar las demás filas ni los costos congelados."""
+	if doc.is_new() or doc.docstatus != 0:
+		return set()
+	before = doc.get_doc_before_save()
+	if not before:
+		return set()
+	prev = {r.name: (r.get("grade") or None) for r in (before.get("quotation_scope_items") or [])}
+	return {
+		row.name
+		for row in (doc.quotation_scope_items or [])
+		if row.name in prev and (row.get("grade") or None) != prev[row.name]
+	}
+
+
+def _validate_scope_grade_changes(doc) -> None:
+	"""ADR-0039 — controles server-side al cambiar la categoría de una actividad (no depende del JS):
+	1. **Inmutabilidad:** si el documento está formalizado (docstatus!=0) y se intenta cambiar una categoría
+	   (programáticamente), se rechaza; los costos congelados se preservan.
+	2. **Comercializable:** la categoría nueva (no vacía) debe estar declarada comercializable para la Company.
+	Una categoría comercializable SIN costo determinado puede capturarse en Borrador (conserva las advertencias
+	y el bloqueo de formalización de ADR-0039)."""
+	if doc.is_new():
+		return
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+	prev = {r.name: (r.get("grade") or None) for r in (before.get("quotation_scope_items") or [])}
+	changed = [
+		row
+		for row in (doc.quotation_scope_items or [])
+		if row.name in prev and (row.get("grade") or None) != prev[row.name]
+	]
+	if not changed:
+		return
+	if doc.docstatus != 0:
+		frappe.throw(
+			_("No se puede cambiar la categoría de una actividad en una propuesta formalizada."),
+			title=_("Propuesta formalizada"),
+		)
+	from erpnext_proposals.erpnext_proposals.utils.configurator import get_commercial_grades
+
+	commercial = set(get_commercial_grades(doc.get("company")))
+	for row in changed:
+		g = row.get("grade")
+		if g and g not in commercial:
+			frappe.throw(
+				_("La categoría '{0}' no está habilitada como comercializable para la Company.").format(g),
+				title=_("Categoría no comercializable"),
+			)
+
+
 def _materialize_costing_rates(doc, force: bool = False) -> None:
 	"""Tarifa laboral por Scope Item desde Proposal Cost Matrix, persistida en la fila.
 
 	Idempotente por presencia de ``rate_source`` (marcador de materializado; ``costing_rate=0`` es un 0
-	legítimo, por eso el marcador es la fuente, no la tarifa). No escribe ``rate_locked`` (legacy)."""
-	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_designation_cost
+	legítimo, por eso el marcador es la fuente, no la tarifa). No escribe ``rate_locked`` (legacy).
 
+	ADR-0039: la tarifa se resuelve por **categoría** (``Employee Grade``) vía Proposal Cost Matrix de la
+	``Company`` de la Quotation (``get_category_cost``). Designation ya NO interviene en el costeo. Además de
+	las filas aún no materializadas, se re-resuelven las filas cuya **categoría cambió** en este guardado
+	(edición en Borrador); las demás se preservan (incluidos costos congelados de formalizados)."""
+	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_category_cost
+
+	company = doc.get("company")
+	regraded = _scope_rows_with_changed_grade(doc)
 	for row in doc.quotation_scope_items or []:
 		# Costeo/materialización: filas vendibles O internas de costo.
 		if not (row.include_in_proposal or row.is_internal_cost_task):
 			continue
-		if not force and row.get("rate_source"):
-			continue  # ya materializada — no recalcular
-		rate, source = get_designation_cost(row.designation)
+		if not force and row.get("rate_source") and row.name not in regraded:
+			continue  # ya materializada y sin cambio de categoría — no recalcular
+		rate, source = get_category_cost(company, row.get("grade"))
 		row.costing_rate = flt(rate)
 		row.rate_source = source
 

@@ -3,10 +3,12 @@
 
 """Propagación del costo laboral individual (ADR-0039).
 
-SSOT = ``Employee.ctc`` (costo integral POR HORA). Este módulo lo **deriva** automáticamente hacia
-``Activity Cost`` (una fila por ``(employee, activity_type)`` con el **mismo** costo/hora para todas las
-actividades del empleado), para que **Timesheets** lo resuelva de forma 100% nativa. Mecanismo: ``doc_events``
-(extensión nativa; NO se overridea código nativo). No crea Custom Fields, DocTypes ni Activity Types.
+SSOT = ``Employee.ctc`` (costo integral POR HORA). Este módulo lo **deriva** automáticamente hacia dos
+destinos independientes: (a) ``Activity Cost`` (una fila por ``(employee, activity_type)`` con el **mismo**
+costo/hora para todas las actividades del empleado), para que **Timesheets** lo resuelva de forma 100%
+nativa; y (b) ``Proposal Cost Matrix`` (costo representativo por ``(Company, Employee Grade)``, promedio
+aritmético del ``ctc`` de los activos — ver ``cost_matrix.py``). Mecanismo: ``doc_events`` (extensión
+nativa; NO se overridea código nativo). No crea Custom Fields, DocTypes ni Activity Types.
 
 - Idempotente y sin duplicados (upsert por ``(employee, activity_type)``; ``Activity Cost`` no tiene clave
   única, por eso se busca antes de crear).
@@ -18,8 +20,8 @@ actividades del empleado), para que **Timesheets** lo resuelva de forma 100% nat
 - **Anti-deriva manual:** ``enforce_activity_cost_rate`` fuerza en cada guardado de ``Activity Cost`` el
   ``costing_rate`` desde el ``ctc`` del empleado gestionado (ctc>0), conservando ``billing_rate``.
 
-NO toca Proposal Cost Matrix (Etapa 5), configurador, PMO ni HRMS México. No re-resuelve Timesheets
-formalizados (documentos submitted no se vuelven a guardar).
+NO toca configurador, PMO ni HRMS México. No re-resuelve Timesheets formalizados (documentos submitted
+no se vuelven a guardar).
 """
 
 import frappe
@@ -72,7 +74,9 @@ def _set_ac_costing(employee: str, activity_type: str, costing_rate: float, crea
 
 def propagate_employee_cost(doc, method=None) -> None:
 	"""doc_event ``Employee.on_update`` (cubre alta, edición de ctc, cambio de grade/status, y los
-	``employee.save()`` de Employee Promotion submit/cancel). No guarda Employee (sin recursión)."""
+	``employee.save()`` de Employee Promotion submit/cancel). Propaga a ``Activity Cost`` (por actividad) y
+	recalcula ``Proposal Cost Matrix`` del/los ``(Company, Grade)`` afectado(s). No guarda Employee (sin
+	recursión)."""
 	if frappe.flags.in_install or frappe.flags.in_migrate:
 		return
 	employee = doc.name
@@ -84,6 +88,22 @@ def propagate_employee_cost(doc, method=None) -> None:
 		else:
 			# ctc 0/indeterminado, no activo o moneda inconsistente → no crear; poner 0 en lo existente.
 			_set_ac_costing(employee, at, 0.0, create_if_missing=False)
+	_recalc_matrix_for_employee(doc)
+
+
+def _recalc_matrix_for_employee(doc) -> None:
+	"""Recalcula la fila de Proposal Cost Matrix del ``(company, grade)`` actual del empleado y, si cambió
+	respecto al valor previo guardado, también la del ``(company, grade)`` anterior (p. ej. promoción que
+	mueve de categoría, o cambio de empresa). Cada recálculo es idempotente."""
+	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import rebuild_cost_matrix_for
+
+	targets = {(doc.get("company"), doc.get("grade"))}
+	before = doc.get_doc_before_save() if hasattr(doc, "get_doc_before_save") else None
+	if before:
+		targets.add((before.get("company"), before.get("grade")))
+	for company, grade in targets:
+		if company and grade:
+			rebuild_cost_matrix_for(company, grade)
 
 
 def propagate_new_activity_type(doc, method=None) -> None:

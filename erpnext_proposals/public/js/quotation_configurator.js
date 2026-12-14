@@ -288,15 +288,20 @@ CFG._suggest_template = function (frm, item_code) {
 };
 
 // --- Utilidades comunes para actividades/perfiles (lista continua) ----------------------------------
-CFG._activity_fields = function () {
+CFG._activity_fields = function (frm) {
 	// Sin «Tipo de actividad» (Activity Type) en la captura comercial: el costeo laboral se resuelve por
-	// Perfil profesional (Designation) → Proposal Cost Matrix. Activity Type ya no interviene en el cálculo.
+	// CATEGORÍA (Employee Grade) → Proposal Cost Matrix (ADR-0039). Se ofrecen EXCLUSIVAMENTE las categorías
+	// comercializables declaradas en Proposal Settings de la Company (link-query commercial_grade_query).
 	return [
 		{
 			fieldtype: "Link",
-			fieldname: "designation",
-			label: __("Perfil profesional"),
-			options: "Designation",
+			fieldname: "grade",
+			label: __("Categoría (perfil profesional)"),
+			options: "Employee Grade",
+			get_query: () => ({
+				query: "erpnext_proposals.erpnext_proposals.utils.configurator.commercial_grade_query",
+				filters: { company: frm.doc.company },
+			}),
 		},
 		{ fieldtype: "Column Break" },
 		{ fieldtype: "Float", fieldname: "estimated_hours", label: __("Horas estimadas") },
@@ -305,17 +310,38 @@ CFG._activity_fields = function () {
 };
 CFG._collect_activity = function (d) {
 	const hours = flt(d.get_value("estimated_hours"));
-	const designation = d.get_value("designation");
-	if (!(hours > 0) && !designation) return null;
+	const grade = d.get_value("grade");
+	if (!(hours > 0) && !grade) return null;
 	return {
-		designation: designation || undefined,
+		grade: grade || undefined,
 		estimated_hours: hours || undefined,
 		title: d.get_value("title") || undefined,
 	};
 };
 CFG._clear_activity = function (d) {
-	["designation", "title"].forEach((f) => d.set_value(f, ""));
+	["grade", "title"].forEach((f) => d.set_value(f, ""));
 	d.set_value("estimated_hours", 0);
+};
+// Anota en el campo de categoría qué categorías comercializables tienen costo incompleto o inexistente
+// (se pueden ofrecer —disponibilidad ≠ costo—, pero bloquearán la formalización). Solo informativo.
+CFG._wire_grade_status = function (frm, d) {
+	const f = d.fields_dict.grade;
+	if (!f) return;
+	frappe
+		.xcall("erpnext_proposals.erpnext_proposals.utils.configurator.commercial_grade_options", {
+			company: frm.doc.company,
+		})
+		.then((opts) => {
+			const bad = (opts || []).filter((o) => !o.usable).map((o) => o.grade);
+			if (bad.length) {
+				f.set_description(
+					__(
+						"Categorías con costo incompleto/inexistente (bloquean la formalización): {0}",
+						[bad.join(", ")]
+					)
+				);
+			}
+		});
 };
 CFG._render_activity_list = function (d, field, list) {
 	if (!list.length) {
@@ -328,9 +354,9 @@ CFG._render_activity_list = function (d, field, list) {
 		.map(
 			(a, i) =>
 				`<tr><td>${i + 1}</td><td>${frappe.utils.escape_html(
-					a.title || a.designation || ""
+					a.title || a.grade || ""
 				)}</td>` +
-				`<td>${frappe.utils.escape_html(a.designation || "")}</td><td class="text-right">${
+				`<td>${frappe.utils.escape_html(a.grade || "")}</td><td class="text-right">${
 					a.estimated_hours || 0
 				}</td>` +
 				`<td><button class="btn btn-xs btn-default" data-rm="${i}">${__(
@@ -342,7 +368,7 @@ CFG._render_activity_list = function (d, field, list) {
 		`<table class="table table-bordered table-sm"><thead><tr><th>#</th><th>${__(
 			"Actividad"
 		)}</th>` +
-			`<th>${__("Perfil")}</th><th class="text-right">${__(
+			`<th>${__("Categoría")}</th><th class="text-right">${__(
 				"Horas"
 			)}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
 	);
@@ -363,7 +389,7 @@ CFG._add_activities = function (frm, item_code, activities) {
 		frm.add_child("quotation_scope_items", {
 			item_code,
 			title: a.title || item_code,
-			designation: a.designation,
+			grade: a.grade,
 			estimated_hours: a.estimated_hours,
 			include_in_proposal: 1,
 			auto_generated: 0,
@@ -441,7 +467,7 @@ CFG.capture_service = function (frm, item_code, item_name) {
 				),
 			},
 			{ fieldtype: "Section Break", label: __("Actividades (perfil profesional + horas)") },
-			...CFG._activity_fields(),
+			...CFG._activity_fields(frm),
 			{ fieldtype: "Button", fieldname: "add_activity", label: __("Agregar actividad") },
 			{ fieldtype: "HTML", fieldname: "activity_list" },
 			{
@@ -530,6 +556,7 @@ CFG.capture_service = function (frm, item_code, item_name) {
 	CFG._render_external_list(d, externals);
 	d.show();
 	CFG._apply_term_default(frm, d);
+	CFG._wire_grade_status(frm, d);
 };
 
 CFG._render_external_list = function (d, externals) {
@@ -600,7 +627,7 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 				fieldtype: "Section Break",
 				label: __("Composición de perfiles (horas estimadas de ejecución)"),
 			},
-			...CFG._activity_fields(),
+			...CFG._activity_fields(frm),
 			{ fieldtype: "Button", fieldname: "add_activity", label: __("Agregar perfil") },
 			{ fieldtype: "HTML", fieldname: "activity_list" },
 		],
@@ -676,4 +703,5 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 	CFG._render_activity_list(d, "activity_list", profiles);
 	d.show();
 	CFG._apply_term_default(frm, d);
+	CFG._wire_grade_status(frm, d);
 };

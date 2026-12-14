@@ -53,8 +53,8 @@ from erpnext_proposals.erpnext_proposals.utils.quotation import _economic_behavi
 
 TEMPLATE = "_EC Template"
 ACT = "_EC Activity"
-DESIG = "_EC Perfil"
-DESIG2 = "_EC Perfil Hi"
+GRADE = "_EC Perfil"
+GRADE2 = "_EC Perfil Hi"
 PHASE = "_EC_PHASE"
 BPL = "_EC Buying PL"
 GROUP_INFRA = "_EC Infra Group"
@@ -342,22 +342,38 @@ class TestEconomicCalendar(unittest.TestCase):
 			frappe.get_doc({"doctype": "Activity Type", "activity_type": ACT}).insert(ignore_permissions=True)
 		frappe.db.set_value("Activity Type", ACT, "costing_rate", 100)
 
-		# Costeo por Designation (ruta única): tarifa en Proposal Cost Matrix por Designation.
-		for _d, _r in ((DESIG, 100), (DESIG2, 2000)):
-			if not frappe.db.exists("Designation", _d):
-				frappe.get_doc({"doctype": "Designation", "designation_name": _d}).insert(
-					ignore_permissions=True
-				)
-			if not frappe.db.exists("Proposal Cost Matrix", {"designation": _d}):
-				frappe.get_doc(
+		# Costeo por CATEGORÍA con DATOS REALES (ADR-0039): la fila de Proposal Cost Matrix la produce el
+		# MECANISMO REAL (Employee.ctc → Employee.on_update → promedio por (Company, Grade)); NO se fuerza el
+		# estado ni la tarifa. Un empleado activo por (company, grade) con ctc = rate → avg = rate. Hermético:
+		# al existir el empleado, cualquier rebuild de otra clase recalcula la MISMA tarifa (nunca sin_datos).
+		cls.gender = frappe.db.get_value("Gender", {}, "name") or _ensure_gender()
+		cls._grade_emps = []
+		for _g, _r in ((GRADE, 100), (GRADE2, 2000)):
+			if not frappe.db.exists("Employee Grade", _g):
+				frappe.get_doc({"doctype": "Employee Grade", "__newname": _g}).insert(ignore_permissions=True)
+			for _co in (cls.company_a, cls.company_b):
+				# empleados de prueba previos de esta (grade, company) → borrar para tarifa determinista
+				for _prev in frappe.get_all(
+					"Employee",
+					{"grade": _g, "company": _co, "first_name": ["like", "_ECLAB%"]},
+					pluck="name",
+				):
+					frappe.db.delete("Activity Cost", {"employee": _prev})
+					frappe.delete_doc("Employee", _prev, force=True, ignore_permissions=True)
+				emp = frappe.get_doc(
 					{
-						"doctype": "Proposal Cost Matrix",
-						"designation": _d,
-						"avg_costing_rate": _r,
-						"status": "ok",
-						"notes": "_EC",
+						"doctype": "Employee",
+						"first_name": "_ECLAB " + frappe.generate_hash(length=6),
+						"company": _co,
+						"status": "Active",
+						"gender": cls.gender,
+						"date_of_birth": "1990-01-01",
+						"date_of_joining": "2020-01-01",
+						"grade": _g,
+						"ctc": _r,  # costo/hora → el propagador construye la fila de matriz en esta tarifa
 					}
 				).insert(ignore_permissions=True)
+				cls._grade_emps.append(emp.name)
 
 		if not frappe.db.exists("Proposal Phase", PHASE):
 			frappe.get_doc(
@@ -469,6 +485,18 @@ class TestEconomicCalendar(unittest.TestCase):
 		if frappe.db.exists("Scope Item", SC_MASTER):
 			frappe.delete_doc("Scope Item", SC_MASTER, force=True, ignore_permissions=True)
 		cls._clear_all_settings()
+		# Limpieza de los datos de costo reales (empleados + Activity Cost + matriz + grades).
+		for _e in getattr(cls, "_grade_emps", []):
+			frappe.db.delete("Activity Cost", {"employee": _e})
+			if frappe.db.exists("Employee", _e):
+				frappe.delete_doc("Employee", _e, force=True, ignore_permissions=True)
+		for _g in (GRADE, GRADE2):
+			frappe.db.delete("Proposal Cost Matrix", {"grade": _g})
+			if frappe.db.exists("Employee Grade", _g):
+				try:
+					frappe.delete_doc("Employee Grade", _g, force=True, ignore_permissions=True)
+				except Exception:
+					pass
 		if getattr(cls, "_prev_bpl", None) is not None:
 			frappe.db.set_single_value("Buying Settings", "buying_price_list", cls._prev_bpl)
 		cleanup_fiscal_year(getattr(cls, "_fy", None))
@@ -755,7 +783,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_LAB,
 					"estimated_hours": 3,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -847,7 +875,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,  # atribuible a una línea vendida (sin unattributed_labor)
 					"estimated_hours": hours,
-					"designation": DESIG,  # rate 100 → costo 180000
+					"grade": GRADE,  # rate 100 → costo 180000
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -954,7 +982,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 10,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "360",  # Mes 12 en base
@@ -1064,7 +1092,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 100,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1074,7 +1102,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 10,
-					"designation": DESIG2,
+					"grade": GRADE2,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "30",
@@ -1141,7 +1169,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 5,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1173,7 +1201,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_CAPEX,
 					"estimated_hours": 4,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1294,7 +1322,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 8,
-					"designation": None,  # sin perfil → rate_source "sin_datos"
+					"grade": None,  # sin perfil → rate_source "sin_datos"
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1315,7 +1343,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 8,
-					"designation": DESIG,  # perfil con tarifa 100
+					"grade": GRADE,  # perfil con tarifa 100
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1352,7 +1380,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 10,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1469,7 +1497,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_LAB,
 					"estimated_hours": 5,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "400",
@@ -1484,10 +1512,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertAlmostEqual(ev["totals"]["labor"], 500.0)  # costo NO perdido
 
 	def test_31_effort_has_activity_and_profile(self):
-		if not frappe.db.exists("Designation", "_EC Perfil"):
-			frappe.get_doc({"doctype": "Designation", "designation_name": "_EC Perfil"}).insert(
-				ignore_permissions=True
-			)
+		# GRADE "_EC Perfil" y su fila de matriz por (company, grade) se crean en setUpClass.
 		q = self._make_quotation(
 			self.company_a,
 			sold=[IT_LAB],
@@ -1498,7 +1523,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"title": "Diseño de arquitectura",
 					"item_code": IT_LAB,
 					"estimated_hours": 10,
-					"designation": "_EC Perfil",
+					"grade": "_EC Perfil",
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1510,7 +1535,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		ev = get_economic_evaluation(q.name)
 		e = next(e for e in ev["effort"] if e["cost"])
 		self.assertEqual(e["activity"], "Diseño de arquitectura")
-		self.assertEqual(e["designation"], "_EC Perfil")
+		self.assertEqual(e["grade"], "_EC Perfil")
 		self.assertEqual(e["hours"], 10.0)
 		self.assertEqual(e["rate"], 100.0)
 
@@ -1604,7 +1629,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_REC,
 					"estimated_hours": 3,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
@@ -1628,7 +1653,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_REC,
 					"estimated_hours": 5,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "390",  # Mes 13
@@ -1661,7 +1686,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_ONE,
 					"estimated_hours": 4,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "90",  # Mes 3
@@ -1980,7 +2005,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"scope_item": SC_MASTER,
 					"item_code": IT_LAB,
 					"estimated_hours": 5,
-					"designation": DESIG,
+					"grade": GRADE,
 					"phase": PHASE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "400",  # Mes 13
@@ -2150,7 +2175,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"code": "_APU-1",
 					"item_code": IT_ONE,
 					"estimated_hours": 5,
-					"designation": DESIG,
+					"grade": GRADE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "0",
 					"planned_duration_days": 0,
@@ -2160,7 +2185,7 @@ class TestEconomicCalendar(unittest.TestCase):
 					"code": "_APU-2",
 					"item_code": IT_ONE,
 					"estimated_hours": 3,
-					"designation": DESIG,
+					"grade": GRADE,
 					"include_in_proposal": 1,
 					"planned_start_offset_days": "30",
 					"planned_duration_days": 0,
@@ -2184,8 +2209,8 @@ class TestEconomicCalendar(unittest.TestCase):
 		nrc = next(line for line in ev["groups"]["NRC"]["lines"] if line["item_code"] == IT_ONE)
 		self.assertEqual(len(nrc["effort"]), 2)
 		self.assertAlmostEqual(sum(e["cost"] for e in nrc["effort"]), nrc["labor"], places=2)
-		for e in nrc["effort"]:  # cada insumo laboral trae actividad/perfil/horas/tarifa/costo/periodos
-			for k in ("activity", "designation", "hours", "rate", "cost", "periods"):
+		for e in nrc["effort"]:  # cada insumo laboral trae actividad/categoría/horas/tarifa/costo/periodos
+			for k in ("activity", "grade", "hours", "rate", "cost", "periods"):
 				self.assertIn(k, e)
 
 	def test_68_apu_mrc_per_period_reconciles(self):
@@ -2224,17 +2249,17 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertAlmostEqual(per_line, ev["totals"]["labor"], places=2)
 
 	def test_72_effort_by_profile_derived_from_detail(self):
-		# El resumen de esfuerzo por perfil se deriva del detalle: Σ costo por perfil = esfuerzo de la línea;
-		# las horas por perfil coinciden con agrupar el detalle por designation.
+		# El resumen de esfuerzo por categoría se deriva del detalle: Σ costo por categoría = esfuerzo de la
+		# línea; las horas por categoría coinciden con agrupar el detalle por grade.
 		ev = get_economic_evaluation(self._apu_case().name)
 		nrc = next(line for line in ev["groups"]["NRC"]["lines"] if line["item_code"] == IT_ONE)
 		self.assertTrue(nrc["effort_by_profile"])
 		self.assertAlmostEqual(sum(p["cost"] for p in nrc["effort_by_profile"]), nrc["labor"], places=2)
 		hours = {}
 		for e in nrc["effort"]:
-			hours[e["designation"]] = hours.get(e["designation"], 0.0) + e["hours"]
+			hours[e["grade"]] = hours.get(e["grade"], 0.0) + e["hours"]
 		for p in nrc["effort_by_profile"]:
-			self.assertAlmostEqual(p["hours"], hours[p["designation"]], places=2)
+			self.assertAlmostEqual(p["hours"], hours[p["grade"]], places=2)
 
 	def test_73_apu_bridge_components_to_operating_margin(self):
 		# Puente: margen directo de vendidos menos costos requeridos no asignados = margen operativo.
@@ -2283,6 +2308,12 @@ class TestEconomicCalendar(unittest.TestCase):
 		fee = next(r for r in temporal if r["component"] == "Comisión de apertura")
 		self.assertEqual((fee["from"], fee["to"]), (0, 0))
 		self.assertAlmostEqual(fee["amount"], 500.0, places=2)
+
+
+def _ensure_gender():
+	if not frappe.db.exists("Gender", "Other"):
+		frappe.get_doc({"doctype": "Gender", "gender": "Other"}).insert(ignore_permissions=True)
+	return "Other"
 
 
 if __name__ == "__main__":

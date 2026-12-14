@@ -3,7 +3,7 @@ from frappe import _
 from frappe.utils import flt
 
 from erpnext_proposals.erpnext_proposals.utils.cost_matrix import (
-	get_designation_cost,
+	get_category_cost,
 	get_matrix_last_updated,
 	is_matrix_populated,
 )
@@ -71,7 +71,7 @@ def get_profitability_data(quotation_name: str) -> dict:
 	total_labor_hours = 0.0
 	total_labor_cost = 0.0
 	missing_rate = 0
-	missing_designation = 0
+	missing_grade = 0
 	# "Formalizado" = propuesta FORMAL congelada (docstatus=1 CON proposal_template). Una Quotation
 	# submitted SIN template no es una propuesta formal (nunca materializa economía; el gate
 	# assert_economic_snapshot_complete también la exime) → se resuelve en vivo, sin fail-closed.
@@ -96,18 +96,19 @@ def get_profitability_data(quotation_name: str) -> dict:
 						"Una propuesta formal no puede resolver costos desde datos vivos."
 					).format(row.code or row.scope_item or row.title)
 				)
-			costing_rate, rate_source = get_designation_cost(row.designation)
+			costing_rate, rate_source = get_category_cost(quotation.company, row.grade)
 			notes = rate_source
 
-			if rate_source == "sin_datos":
+			# ADR-0039: resolución por categoría (Employee Grade). get_category_cost devuelve "matrix" si es
+			# usable (ok/warning); si no, el estado de la matriz ("incompleta"/"sin_datos") o "sin_datos" si no
+			# hay categoría. Cualquier estado no usable cuenta como tarifa faltante para el QC.
+			if rate_source != "matrix":
 				missing_rate += 1
-				if not row.designation:
-					missing_designation += 1
-					notes = "sin_designation"
+				if not row.grade:
+					missing_grade += 1
+					notes = "sin_grade"
 				else:
-					notes = "sin_costing_rate"
-			elif not row.designation:
-				missing_designation += 1
+					notes = rate_source  # incompleta / sin_datos de la categoría
 
 		hours = flt(row.estimated_hours or 0)
 		cost = flt(hours * costing_rate)
@@ -119,7 +120,7 @@ def get_profitability_data(quotation_name: str) -> dict:
 				"phase": row.phase or "",
 				"item_code": row.item_code or "",
 				"title": row.title or row.code,
-				"designation": row.designation or "",
+				"grade": row.grade or "",
 				"hours": hours,
 				"costing_rate": costing_rate,
 				"cost": cost,
@@ -279,7 +280,7 @@ def get_profitability_data(quotation_name: str) -> dict:
 			days_old = (now_datetime() - oldest).days
 			if days_old > 30:
 				warnings.append(
-					_("Costos por Designation desactualizados — última actualización hace {0} días.").format(
+					_("Costos por Categoría desactualizados — última actualización hace {0} días.").format(
 						days_old
 					)
 				)
@@ -291,9 +292,11 @@ def get_profitability_data(quotation_name: str) -> dict:
 				"cambio de la Cotización (conversion_rate)."
 			).format(currency, company_currency)
 		)
-	if missing_designation:
+	if missing_grade:
 		warnings.append(
-			_("{0} tarea(s) sin Designation — costo por perfil no disponible.").format(missing_designation)
+			_("{0} tarea(s) sin Categoría (Employee Grade) — costo por perfil no disponible.").format(
+				missing_grade
+			)
 		)
 	if missing_rate:
 		warnings.append(
@@ -314,9 +317,9 @@ def get_profitability_data(quotation_name: str) -> dict:
 			"detail": "{:,.2f} vs {:,.2f}".format(sum_net_amounts, net_total),
 		},
 		{
-			"label": _("Tareas sin Designation"),
-			"status": "ok" if missing_designation == 0 else "warning",
-			"detail": str(missing_designation),
+			"label": _("Tareas sin Categoría (Employee Grade)"),
+			"status": "ok" if missing_grade == 0 else "warning",
+			"detail": str(missing_grade),
 		},
 		{
 			"label": _("Tareas sin costing_rate"),
@@ -392,13 +395,15 @@ def _build_report_rows(d: dict) -> list:
 			if current_group:
 				data.append(_phase_header(current_group if group_by_item else phase_label(current_group)))
 		notes_map = {
-			"sin_designation": _("sin Designation"),
+			"sin_grade": _("sin Categoría"),
+			"sin_datos": _("categoría sin costo"),
+			"incompleta": _("categoría con costo incompleto"),
 			"sin_costing_rate": _("sin costing_rate"),
 		}
 		data.append(
 			{
 				"label": row["title"],
-				"designation": row["designation"],
+				"grade": row["grade"],
 				"estimated_hours": row["hours"] or None,
 				"costing_rate": row["costing_rate"] or None,
 				"estimated_cost": row["cost"] or None,
@@ -567,10 +572,10 @@ def _get_columns():
 	return [
 		{"label": _("Fase / Concepto"), "fieldname": "label", "fieldtype": "Data", "width": 260},
 		{
-			"label": _("Perfil"),
-			"fieldname": "designation",
+			"label": _("Categoría"),
+			"fieldname": "grade",
 			"fieldtype": "Link",
-			"options": "Designation",
+			"options": "Employee Grade",
 			"width": 110,
 		},
 		{

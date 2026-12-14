@@ -87,6 +87,91 @@ def commercial_root_item_group(company: str | None) -> str | None:
 	return frappe.db.get_value("Proposal Settings", company, "commercial_root_item_group") or None
 
 
+# --- Categorías comercializables por Company (ADR-0039, Etapa 6) -----------------------------
+# La categoría de cotización es el `Employee Grade`. Proposal Settings declara, por Company, qué
+# categorías son COMERCIALIZABLES (child table `commercial_grades`). La **disponibilidad comercial es
+# independiente del costo**: una categoría se ofrece en el configurador aunque su costo esté incompleto
+# (`incompleta`/`sin_datos`); lo que se bloquea es **formalizar** una propuesta que use una categoría
+# comercializable sin costo determinado (no inflar margen con un costo parcial o nulo).
+
+
+def get_commercial_grades(company: str | None) -> list[str]:
+	"""Employee Grades declarados comercializables en Proposal Settings de la Company (orden de captura).
+	Sin settings o sin filas → ``[]`` (el configurador no restringe por categoría en ese caso)."""
+	if not company or not frappe.db.exists("Proposal Settings", company):
+		return []
+	return [
+		r.grade
+		for r in frappe.get_all(
+			"Proposal Commercial Grade",
+			filters={"parent": company, "parenttype": "Proposal Settings"},
+			fields=["grade"],
+			order_by="idx asc",
+		)
+		if r.grade
+	]
+
+
+@frappe.whitelist()
+def commercial_grade_options(company: str | None = None) -> list[dict]:
+	"""Opciones de categoría para el configurador: cada categoría comercializable con su estado de costo
+	(``ok``/``warning``/``incompleta``/``sin_datos``) y si es ``usable``. Ofrece TODAS las comercializables
+	(disponibilidad ≠ costo) y marca las no usables para que el vendedor vea el riesgo. Solo lectura; no
+	expone importes individuales (solo el estado del costo representativo)."""
+	out = []
+	for g in get_commercial_grades(company):
+		status = (
+			frappe.db.get_value("Proposal Cost Matrix", {"company": company, "grade": g}, "status")
+			or "sin_datos"
+		)
+		out.append({"grade": g, "status": status, "usable": status in ("ok", "warning")})
+	return out
+
+
+@frappe.whitelist()
+def commercial_grade_query(
+	doctype: str | None = None,
+	txt: str | None = None,
+	searchfield: str | None = None,
+	start: int = 0,
+	page_len: int = 20,
+	filters: dict | None = None,
+) -> list:
+	"""Link-query para el configurador: restringe ``Employee Grade`` a las categorías COMERCIALIZABLES de la
+	Company (``filters.company``). Devuelve [[grade], …] filtrado por ``txt``. Sin company o sin comercializables
+	→ lista vacía (el configurador no ofrece categorías no autorizadas)."""
+	company = (filters or {}).get("company")
+	t = (txt or "").lower()
+	return [[g] for g in get_commercial_grades(company) if t in g.lower()]
+
+
+def commercial_grade_cost_issues(company: str | None, grades) -> list[tuple]:
+	"""``(grade, status)`` de las categorías **comercializables** presentes en ``grades`` cuyo costo NO es
+	usable (``incompleta``/``sin_datos``/ausente). Base del bloqueo de formalización. Las categorías no
+	comercializables y las usables no generan incidencia."""
+	commercializable = set(get_commercial_grades(company))
+	issues = []
+	for g in dict.fromkeys(grades or []):  # únicas, preserva orden
+		if g and g in commercializable:
+			status = frappe.db.get_value("Proposal Cost Matrix", {"company": company, "grade": g}, "status")
+			if status not in ("ok", "warning"):
+				issues.append((g, status or "sin_datos"))
+	return issues
+
+
+def assert_commercial_grades_resolvable(company: str | None, grades) -> None:
+	"""Bloquea la formalización si alguna categoría comercializable en uso no tiene costo determinado.
+	No expone importes. Se invoca desde la validación de formalización de la propuesta (ADR-0039)."""
+	issues = commercial_grade_cost_issues(company, grades)
+	if issues:
+		frappe.throw(
+			_("No se puede formalizar: categorías comercializables sin costo determinado:")
+			+ "\n"
+			+ "\n".join(_("Categoría '{0}': {1}").format(g, s) for g, s in issues),
+			title=_("Costo de categoría requerido"),
+		)
+
+
 @frappe.whitelist()
 def templates_for_item(item_code: str | None = None) -> list[str]:
 	"""Proposal Templates que declaran ``item_code`` en su tabla de productos por defecto (``template_items``,

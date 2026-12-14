@@ -32,7 +32,9 @@
   "auto_submit_sales_order_on_won",
   "send_won_notification_email",
   "won_notification_email",
-  "won_notification_email_template"
+  "won_notification_email_template",
+  "commercial_grades_section",
+  "commercial_grades"
  ],
  "fields": [
   {
@@ -232,6 +234,18 @@
    "fieldtype": "Link",
    "label": "Plantilla de correo",
    "options": "Email Template"
+  },
+  {
+   "fieldname": "commercial_grades_section",
+   "fieldtype": "Section Break",
+   "label": "Categorías comercializables"
+  },
+  {
+   "fieldname": "commercial_grades",
+   "fieldtype": "Table",
+   "label": "Categorías comercializables (Employee Grade)",
+   "options": "Proposal Commercial Grade",
+   "description": "Employee Grades que el configurador ofrece para cotizar en esta Company. La disponibilidad comercial NO depende de que exista costo (ADR-0039); una categoría comercializable con costo incompleto se advierte y bloquea la formalización."
   }
  ],
  "index_web_pages_for_search": 1,

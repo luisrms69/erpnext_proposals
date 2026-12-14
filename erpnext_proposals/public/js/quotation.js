@@ -309,6 +309,14 @@ function generate_pdf(frm, generate_fn) {
 
 frappe.ui.form.on("Quotation", {
 	onload(frm) {
+		// ADR-0039: el selector de Categoría (Employee Grade) en la tabla de actividades ofrece SOLO las
+		// categorías comercializables de la Company (misma fuente que el configurador). La validación real es
+		// server-side (_validate_scope_grade_changes); este filtro es la ayuda de captura. Edición solo en Borrador.
+		frm.set_query("grade", "quotation_scope_items", () => ({
+			query: "erpnext_proposals.erpnext_proposals.utils.configurator.commercial_grade_query",
+			filters: { company: frm.doc.company },
+		}));
+
 		// Reload attachments when server signals PDFs are ready (after_commit)
 		frappe.realtime.on("erpnext_proposals_pdfs_attached", (data) => {
 			if (frm.doctype === data.doctype && frm.docname === data.name) {

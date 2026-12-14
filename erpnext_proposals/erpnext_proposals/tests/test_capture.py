@@ -210,7 +210,16 @@ class TestCaptureProducts(unittest.TestCase):
 		q = self._draft()
 		capture.add_products(
 			q,
-			lines=[{"item_code": ITEM_A, "qty": 1, "cost": 100, "margin_pct": 25, "manufacturer": MFR, "part_no": "V-1"}],
+			lines=[
+				{
+					"item_code": ITEM_A,
+					"qty": 1,
+					"cost": 100,
+					"margin_pct": 25,
+					"manufacturer": MFR,
+					"part_no": "V-1",
+				}
+			],
 		)
 		doc = frappe.get_doc("Quotation", q)
 		doc.flags.ignore_mandatory = True
@@ -319,7 +328,7 @@ SERVICE = "_CAP Servicio"
 BUNDLE = "_CAP Bolsa"
 EXT = "_CAP Externo"
 ACT = "_CAP Actividad"  # Activity Type (clasificación / Timesheets)
-DESIG = "_CAP Perfil"  # Designation = perfil profesional CON costo (vía Proposal Cost Matrix)
+GRADE = "_CAP Perfil"  # Employee Grade = categoría de cotización CON costo (Proposal Cost Matrix)
 
 
 class TestCaptureServices(unittest.TestCase):
@@ -343,23 +352,24 @@ class TestCaptureServices(unittest.TestCase):
 			).insert(ignore_permissions=True)
 		if not frappe.db.exists("Activity Type", ACT):
 			frappe.get_doc({"doctype": "Activity Type", "activity_type": ACT}).insert(ignore_permissions=True)
-		if not frappe.db.exists("Designation", DESIG):
-			frappe.get_doc({"doctype": "Designation", "designation_name": DESIG}).insert(
-				ignore_permissions=True
-			)
-		# Perfil con costo: fila en la matriz de costos (Designation → avg_costing_rate), estado usable.
-		if not frappe.db.exists("Proposal Cost Matrix", {"designation": DESIG}):
+		if not frappe.db.exists("Employee Grade", GRADE):
+			frappe.get_doc({"doctype": "Employee Grade", "__newname": GRADE}).insert(ignore_permissions=True)
+		# Categoría con costo: fila en la matriz por (Company, Grade) → avg_costing_rate, estado usable.
+		if not frappe.db.exists("Proposal Cost Matrix", {"company": cls.company, "grade": GRADE}):
 			frappe.get_doc(
 				{
 					"doctype": "Proposal Cost Matrix",
-					"designation": DESIG,
+					"company": cls.company,
+					"grade": GRADE,
 					"avg_costing_rate": 200,
 					"status": "ok",
 				}
 			).insert(ignore_permissions=True)
 		else:
 			frappe.db.set_value(
-				"Proposal Cost Matrix", {"designation": DESIG}, {"avg_costing_rate": 200, "status": "ok"}
+				"Proposal Cost Matrix",
+				{"company": cls.company, "grade": GRADE},
+				{"avg_costing_rate": 200, "status": "ok"},
 			)
 		for code in (SERVICE, BUNDLE, SEED):
 			_ensure_item(code, cls.uom)
@@ -418,7 +428,7 @@ class TestCaptureServices(unittest.TestCase):
 			price=5000,
 			economic={"behavior": "one_time"},
 			activities=[
-				{"activity_type": ACT, "designation": DESIG, "estimated_hours": 10, "title": "Configuración"}
+				{"activity_type": ACT, "grade": GRADE, "estimated_hours": 10, "title": "Configuración"}
 			],
 			externals=[{"item": EXT, "qty": 2}],
 		)
@@ -443,9 +453,7 @@ class TestCaptureServices(unittest.TestCase):
 			commercialized_hours=40,
 			rate=600,
 			economic={"behavior": "one_time"},
-			profiles=[
-				{"activity_type": ACT, "designation": DESIG, "estimated_hours": 35, "title": "Ejecución"}
-			],
+			profiles=[{"activity_type": ACT, "grade": GRADE, "estimated_hours": 35, "title": "Ejecución"}],
 		)
 		doc = frappe.get_doc("Quotation", q)
 		bundle = next(r for r in doc.items if r.item_code == BUNDLE)

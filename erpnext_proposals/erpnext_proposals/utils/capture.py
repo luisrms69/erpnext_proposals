@@ -277,6 +277,7 @@ def _append_activities(doc, item_code: str, activities: list) -> None:
 				"title": title or item_code,
 				"activity_type": act.get("activity_type"),
 				"designation": act.get("designation"),
+				"grade": act.get("grade"),
 				"estimated_hours": hours,
 				"phase": act.get("phase"),
 				"include_in_proposal": 1 if act.get("include_in_proposal", 1) else 0,

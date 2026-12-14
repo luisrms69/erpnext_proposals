@@ -292,7 +292,8 @@ def _addendum_delta_payload(doc) -> dict:
 	- Ingreso (Quotation Item): item_code, uom, qty, rate, net_amount + comportamiento económico congelado
 	  (proposal_economic_behavior / proposal_billing_interval / _count) — la porción económica del delta se
 	  define/consume vía ADR-0020, para que un cambio de recurrencia (NRC/MRC/CAPEX) NO produzca la misma huella.
-	- Labor (Quotation Scope Item): code, estimated_hours, activity_type, designation, costing_rate (rate
+	- Labor (Quotation Scope Item): code, estimated_hours, activity_type, designation (histórico), grade
+	  (categoría de costeo, ADR-0039), costing_rate (rate
 	  congelado) + MATERIALIZACIÓN (`item_code`, `phase`, `include_in_proposal`, `is_internal_cost_task`) +
 	  planificación (offset/duración/milestone/dependencias canonicalizadas). Los flags deciden si la fila es
 	  ejecutable (genera Task/costo) y `phase` decide la Task-fase donde se materializa; sin ellos dos versiones
@@ -325,6 +326,7 @@ def _addendum_delta_payload(doc) -> dict:
 			"estimated_hours": flt(s.get("estimated_hours"), 6),
 			"activity_type": s.get("activity_type") or "",
 			"designation": s.get("designation") or "",
+			"grade": s.get("grade") or "",
 			"costing_rate": flt(s.get("costing_rate"), 6),
 			"planned_start_offset_days": flt(s.get("planned_start_offset_days"), 6),
 			"planned_duration_days": flt(s.get("planned_duration_days"), 6),

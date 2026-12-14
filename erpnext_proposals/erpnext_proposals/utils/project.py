@@ -631,8 +631,11 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 					desc_parts.append(row.description)
 				if row.deliverable:
 					desc_parts.append(f"<p><strong>Entregable:</strong></p>{row.deliverable}")
-				if row.designation:
-					desc_parts.append(f"<p><strong>Perfil:</strong> {row.designation}</p>")
+				# Perfil ejecutor para la Task operativa (PMO): categoría (Employee Grade, ADR-0039); fallback al
+				# Designation histórico si la fila congelada aún no tiene categoría.
+				profile = row.get("grade") or row.get("designation")
+				if profile:
+					desc_parts.append(f"<p><strong>Perfil:</strong> {profile}</p>")
 
 				task = frappe.get_doc(
 					{

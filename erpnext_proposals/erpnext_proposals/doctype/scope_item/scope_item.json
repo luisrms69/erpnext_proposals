@@ -14,6 +14,7 @@
   "estimated_hours",
   "quantity_mode",
   "default_designation",
+  "default_grade",
   "default_assignee",
   "section_items",
   "erpnext_items",
@@ -84,9 +85,16 @@
   {
    "fieldname": "default_designation",
    "fieldtype": "Link",
-   "label": "Default Designation",
+   "label": "Default Designation (histórico)",
    "options": "Designation",
-   "description": "Puesto que ejecuta esta actividad. Determina la tarifa de costo (matriz de costos por Designation). Valor por defecto; la propuesta trabaja sobre su copia."
+   "description": "Deprecado (ADR-0039): el perfil de costeo es la categoría (Employee Grade), ver default_grade. Se conserva para catálogos históricos."
+  },
+  {
+   "fieldname": "default_grade",
+   "fieldtype": "Link",
+   "label": "Categoría por defecto (Employee Grade)",
+   "options": "Employee Grade",
+   "description": "Categoría de cotización que ejecuta esta actividad. Determina la tarifa de costo representativa (Proposal Cost Matrix por Company + Employee Grade). Valor por defecto; la propuesta trabaja sobre su copia."
   },
   {
    "fieldname": "default_assignee",

@@ -16,6 +16,7 @@ frappe.ui.form.on("Quotation Scope Item", {
 				phase: doc.phase,
 				item_code: doc.erpnext_item,
 				designation: doc.default_designation,
+				grade: doc.default_grade,
 				estimated_hours: doc.estimated_hours,
 				is_internal_cost_task: doc.is_internal_cost_task,
 				// Valor inicial de include_in_proposal desde el catálogo (visible_in_proposal).

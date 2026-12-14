@@ -162,20 +162,36 @@ def _validate_blocking(doc):
 	if not is_addendum_group(doc.get("proposal_group")) and not flt(doc.net_total):
 		errors.append(_("La venta neta no puede ser cero."))
 
+	# ADR-0039: no se formaliza una propuesta que use una categoría COMERCIALIZABLE (declarada en Proposal
+	# Settings) cuyo costo representativo no esté determinado (incompleta/sin_datos). No infla margen con un
+	# costo parcial o nulo. Las categorías no comercializables no bloquean aquí.
+	from erpnext_proposals.erpnext_proposals.utils.configurator import commercial_grade_cost_issues
+
+	costable = [
+		r
+		for r in (doc.get("quotation_scope_items") or [])
+		if r.include_in_proposal or r.is_internal_cost_task
+	]
+	for grade, status in commercial_grade_cost_issues(doc.get("company"), [r.get("grade") for r in costable]):
+		errors.append(
+			_("Categoría comercializable '{0}' sin costo determinado ({1}).").format(grade, status)
+		)
+
 	if errors:
 		frappe.throw("<br>".join(errors), title=_("No se puede avanzar en el flujo"))
 
 
 def _warn_non_blocking(doc):
-	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_designation_cost
+	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_category_cost
 
 	# Filas costables = las mismas que costea el reporte (vendibles O internas de costo).
 	scope_rows = [r for r in doc.quotation_scope_items if r.include_in_proposal or r.is_internal_cost_task]
 
-	# Costo laboral incompleto = filas SIN tarifa resoluble. El costeo es `horas x tarifa(Designation)`:
-	# `get_designation_cost` resuelve únicamente por la tarifa de la Designation en Proposal Cost Matrix.
-	# Solo se marca incompleto cuando no hay tarifa para la Designation (`sin_datos` → 0).
-	missing_rate = sum(1 for r in scope_rows if not flt(get_designation_cost(r.designation)[0]))
+	# Costo laboral incompleto = filas SIN tarifa resoluble. El costeo es `horas x tarifa(categoría)`:
+	# `get_category_cost` resuelve por la Company + Employee Grade en Proposal Cost Matrix (ADR-0039). Solo se
+	# marca incompleto cuando la categoría no tiene costo usable (incompleta/sin_datos → 0).
+	company = doc.get("company")
+	missing_rate = sum(1 for r in scope_rows if not flt(get_category_cost(company, r.get("grade"))[0]))
 
 	company_currency = (
 		frappe.db.get_value("Company", doc.company, "default_currency") if doc.company else None
@@ -185,7 +201,7 @@ def _warn_non_blocking(doc):
 	if missing_rate:
 		msgs.append(
 			_(
-				"{0} tarea(s) sin tarifa de costo resoluble (Designation sin tarifa) — costo laboral incompleto."
+				"{0} tarea(s) sin tarifa de costo resoluble (categoría sin costo) — costo laboral incompleto."
 			).format(missing_rate)
 		)
 	if company_currency and doc.currency != company_currency:

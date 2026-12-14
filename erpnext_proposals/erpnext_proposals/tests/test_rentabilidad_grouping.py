@@ -29,7 +29,7 @@ def _lr(phase, item_code, title):
 		"phase": phase,
 		"item_code": item_code,
 		"title": title,
-		"designation": "",
+		"grade": "",
 		"hours": 1.0,
 		"costing_rate": 0,
 		"cost": 0,

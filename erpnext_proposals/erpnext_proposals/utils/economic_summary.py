@@ -83,7 +83,12 @@ def build_economic_summary(quotation_name: str) -> dict:
 			if code:
 				billable_hours_by_item[code] = billable_hours_by_item.get(code, 0.0) + h
 				billable_cost_by_item[code] = billable_cost_by_item.get(code, 0.0) + c
-			if h > 0 and r.get("notes") in ("sin_datos", "sin_designation", "sin_costing_rate"):
+			if h > 0 and r.get("notes") in (
+				"sin_datos",
+				"sin_grade",
+				"incompleta",
+				"sin_costing_rate",
+			):
 				spec_missing += 1
 
 	# Punto 4: precio promedio por HORA COMERCIALIZADA = ingreso ÷ horas de los servicios VENDIDOS, usando

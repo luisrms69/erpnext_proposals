@@ -20,7 +20,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
-from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_designation_cost
+from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_category_cost
 from erpnext_proposals.erpnext_proposals.utils.item_cost import resolve_external_cost
 from erpnext_proposals.erpnext_proposals.utils.quotation import (
 	ONE_TIME,
@@ -152,13 +152,14 @@ def _distribute_over_months(offset_days: int, duration_days: int, is_milestone, 
 	return out
 
 
-def _labor_rate_source(row, is_frozen: bool) -> tuple:
+def _labor_rate_source(row, is_frozen: bool, company=None) -> tuple:
 	"""Tarifa laboral por hora + **fuente**: usa el valor MATERIALIZADO en la fila si existe; si no, vivo.
 
 	Flujo nuevo: la tarifa se materializa en Draft (marcador ``rate_source`` presente — ``costing_rate=0``
 	es un 0 legítimo, por eso el marcador es la fuente, no la tarifa) y queda inmutable por docstatus. Solo
-	se resuelve en vivo (Cost Matrix) cuando la fila NO está materializada. Compat legacy: una fila submitted
-	con ``rate_locked`` también cuenta como materializada."""
+	se resuelve en vivo cuando la fila NO está materializada, por **categoría** (``Employee Grade``) vía
+	Proposal Cost Matrix de la ``Company`` (ADR-0039; Designation ya no interviene). Compat legacy: una fila
+	submitted con ``rate_locked`` también cuenta como materializada."""
 	if row.get("rate_source") or (is_frozen and row.get("rate_locked")):
 		return flt(row.get("costing_rate")), (row.get("rate_source") or "frozen")
 	if is_frozen:
@@ -169,7 +170,7 @@ def _labor_rate_source(row, is_frozen: bool) -> tuple:
 				"Una propuesta formal no puede resolver costos desde datos vivos."
 			).format(row.get("code") or row.get("scope_item") or row.get("title"))
 		)
-	rate, source = get_designation_cost(row.get("designation"))
+	rate, source = get_category_cost(company, row.get("grade"))
 	return flt(rate), source
 
 
@@ -294,7 +295,7 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0, default_durati
 	for row in doc.get("quotation_scope_items") or []:
 		if not (row.get("include_in_proposal") or row.get("is_internal_cost_task")):
 			continue
-		rate, rate_source = _labor_rate_source(row, is_frozen)
+		rate, rate_source = _labor_rate_source(row, is_frozen, doc.get("company"))
 		hours = flt(row.get("estimated_hours"))
 		cost = hours * rate
 		offset = _parse_offset_days(row.get("planned_start_offset_days"))
@@ -323,9 +324,9 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0, default_durati
 		labor_by_item[item_code] = labor_by_item.get(item_code, 0.0) + cost
 		effort_rows.append(
 			{
-				# Datos HUMANOS (auditoría de mano de obra): actividad + perfil que ejecuta.
+				# Datos HUMANOS (auditoría de mano de obra): actividad + categoría que ejecuta.
 				"activity": row.get("title") or row.get("code"),
-				"designation": row.get("designation"),  # perfil (dato real de get_designation_cost)
+				"grade": row.get("grade"),  # categoría (perfil de costeo — ADR-0039)
 				"hours": hours,
 				"rate": rate,
 				"rate_source": rate_source,
@@ -355,7 +356,7 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0, default_durati
 		effort_rows.append(
 			{
 				"activity": act["subject"],
-				"designation": None,
+				"grade": None,
 				"hours": flt(act["hours"]),
 				"rate": 0.0,
 				"rate_source": "operativa",
@@ -745,7 +746,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		line_effort = [
 			{
 				"activity": er["activity"],
-				"designation": er["designation"],
+				"grade": er["grade"],
 				"hours": er["hours"],
 				"rate": er["rate"],
 				"cost": er["cost"],
@@ -754,12 +755,12 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			for er in effort_rows
 			if er.get("item_code") == item_code
 		]
-		# Resumen del esfuerzo por PERFIL/designation dentro del componente (APU): "qué perfiles y cuánto de
-		# cada uno". Agregación descriptiva del mismo `line_effort`; Σ == line_labor (no recalcula totales).
+		# Resumen del esfuerzo por CATEGORÍA/grade dentro del componente (APU): "qué categorías y cuánto de
+		# cada una". Agregación descriptiva del mismo `line_effort`; Σ == line_labor (no recalcula totales).
 		_by_prof: dict = {}
 		for er in line_effort:
 			agg = _by_prof.setdefault(
-				er["designation"] or "—", {"designation": er["designation"], "hours": 0.0, "cost": 0.0}
+				er["grade"] or "—", {"grade": er["grade"], "hours": 0.0, "cost": 0.0}
 			)
 			agg["hours"] += flt(er["hours"])
 			agg["cost"] += flt(er["cost"])
@@ -902,7 +903,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 				periods[m]["labor_components"].append(
 					{
 						"activity": er["activity"],
-						"designation": er["designation"],
+						"grade": er["grade"],
 						"scope_item": er["scope_item"],
 						"item_code": er["item_code"],
 						"amount": amt,

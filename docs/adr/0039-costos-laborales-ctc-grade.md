@@ -2,7 +2,8 @@
 
 ## Estado
 
-**Aceptada — 2026-12-13.** Define la arquitectura de **costos de mano de obra** compartida entre ERPNext
+**Aceptada — 2026-12-13. Etapas 1–7 implementadas** (ver "Estado de implementación"; pendiente etapa 8 +
+`/ship`). Define la arquitectura de **costos de mano de obra** compartida entre ERPNext
 (Timesheets), `erpnext_proposals` (cotización) y PMO (ejecución). Arquitectura **genérica e independiente de
 cualquier organización**; aplicable a cualquier instalación. Complementa y respeta ADR-0002 (cadena única de
 costo, `billing_rate` no es costo), ADR-0024 (moneda base del análisis), ADR-0011 (inmutabilidad de
@@ -124,6 +125,38 @@ una vez). 6. Categorías comercializables en Proposal Settings. 7. Adaptar confi
 requeridos para operar **por categoría**. 8. Pruebas funcionales/económicas/regresión/integridad histórica.
 9. Consolidar inventario de configuración y procedimiento de despliegue (staging/producción). 10. `/ship`
 (con autorización expresa). **Cada etapa se valida antes de avanzar.**
+
+## Estado de implementación (2026-12-13)
+
+Etapas 1–7 **implementadas** en `erpnext_proposals` (rama `docs/arquitectura-configurador-comercial`,
+sobre el commit `39bca45` que cerró las etapas 1–4). Pendiente solo etapa 8 (consolidación final) y
+`/ship`. Resumen por etapa:
+
+- **1–4 (commit 39bca45):** propagación `Employee.ctc → Activity Cost` + eventos (`Employee.on_update`,
+  `Activity Type.after_insert`, `Activity Cost.validate`) + guard de costo en Timesheet. `utils/labor_cost.py`,
+  `tests/test_labor_cost.py` (21).
+- **5a (esquema):** `Proposal Cost Matrix` re-clavada a `(Company, Employee Grade)` (campos `company`/`grade`,
+  estado `incompleta`, `designation` deprecado); `Quotation Scope Item` + `grade`; `Scope Item` +
+  `default_grade`; `Proposal Settings` + tabla `commercial_grades` (child DocType propio `Proposal Commercial
+  Grade`).
+- **5b (derivación):** `utils/cost_matrix.py` reescrito — `rebuild_cost_matrix()` y `rebuild_cost_matrix_for()`
+  desde `Employee.ctc` por `(Company, Grade)`, promedio aritmético (cada empleado una vez), estados
+  `ok`/`warning`/`incompleta`/`sin_datos`, conserva `avg_billing_rate`; `get_category_cost(company, grade)`;
+  recálculo event-driven en `Employee.on_update` (incluye categoría previa vía `get_doc_before_save`).
+  `tests/test_cost_matrix_grade.py` (13).
+- **6 (comercializables):** `Proposal Settings.commercial_grades` + helpers en `utils/configurator.py`
+  (`get_commercial_grades`, `commercial_grade_options`, `commercial_grade_cost_issues`,
+  `assert_commercial_grades_resolvable`, link-query `commercial_grade_query`). Disponibilidad ≠ costo; la
+  formalización se bloquea si una categoría comercializable en uso no tiene costo determinado.
+  `tests/test_commercial_grades.py` (8).
+- **7a (motor económico y consumidores):** materialización (`utils/quotation.py`), resolución y APU
+  (`utils/economic_calendar.py` — agregación por `grade`), reporte `profitability_estimate` (columna/QC por
+  categoría), `workflow_validations` (warning + bloqueo de formalización), `addendum` (fingerprint incluye
+  `grade`), `capture`, `project` (perfil de Task), `catalog_loader` (`default_grade`), reporte
+  `costos_estimados_por_designation` (ahora por Company+Grade). **Stub `get_designation_cost` eliminado.**
+- **7b (configurador):** `public/js/quotation_configurator.js` captura por `Employee Grade`, ofrece solo las
+  categorías comercializables (link-query) y anota las de costo incompleto/inexistente.
+- **7c (pruebas):** 15 módulos migrados a categoría; **suite completa 1015 tests en verde**.
 
 ## Criterios de aceptación
 

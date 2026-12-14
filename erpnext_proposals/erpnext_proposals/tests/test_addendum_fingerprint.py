@@ -137,6 +137,24 @@ class TestFingerprintCanonicalization(unittest.TestCase):
 		b = _doc(items=[_sold()], scope=[_scope(designation="OTHER")], required=[_req()])
 		self.assertNotEqual(_fp(self._base()), _fp(b))
 
+	# ── ADR-0039: la categoría (grade) es parte del delta; su cambio DEBE detectarse ──
+	def test_07a_grade_changes_hash(self):
+		a = _doc(items=[_sold()], scope=[_scope(grade="G1")], required=[_req()])
+		b = _doc(items=[_sold()], scope=[_scope(grade="G2")], required=[_req()])
+		self.assertNotEqual(_fp(a), _fp(b))
+
+	def test_07b_grade_absent_no_false_change(self):
+		# Datos previos a ADR-0039 (sin grade) vs grade explícitamente vacío → MISMA huella (no falso cambio).
+		a = self._base()  # _scope() no define grade → "" en el payload
+		b = _doc(items=[_sold()], scope=[_scope(grade="")], required=[_req()])
+		self.assertEqual(_fp(a), _fp(b))
+
+	def test_07c_grade_change_independent_of_designation(self):
+		# Cambiar solo grade (designation fija) cambia la huella (grade entró al payload, no quedó ignorado).
+		a = _doc(items=[_sold()], scope=[_scope(designation="DES", grade="G1")], required=[_req()])
+		b = _doc(items=[_sold()], scope=[_scope(designation="DES", grade="G2")], required=[_req()])
+		self.assertNotEqual(_fp(a), _fp(b))
+
 	def test_08_costing_rate_changes_hash(self):
 		b = _doc(items=[_sold()], scope=[_scope(costing_rate=999)], required=[_req()])
 		self.assertNotEqual(_fp(self._base()), _fp(b))

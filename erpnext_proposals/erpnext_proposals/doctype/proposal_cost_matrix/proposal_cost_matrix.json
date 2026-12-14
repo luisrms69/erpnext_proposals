@@ -7,6 +7,8 @@
  "editable_grid": 0,
  "engine": "InnoDB",
  "field_order": [
+  "company",
+  "grade",
   "designation",
   "col_break_rates",
   "avg_costing_rate",
@@ -22,12 +24,27 @@
  ],
  "fields": [
   {
-   "fieldname": "designation",
+   "fieldname": "company",
    "fieldtype": "Link",
    "in_list_view": 1,
-   "label": "Designation",
-   "options": "Designation",
+   "label": "Company",
+   "options": "Company",
    "reqd": 1
+  },
+  {
+   "fieldname": "grade",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Categoría (Employee Grade)",
+   "options": "Employee Grade",
+   "reqd": 1
+  },
+  {
+   "fieldname": "designation",
+   "fieldtype": "Link",
+   "label": "Designation (histórico)",
+   "options": "Designation",
+   "description": "Deprecado (ADR-0039): la matriz se clava por Company + Employee Grade. Se conserva para históricos / Proposal Cost Matrix Log."
   },
   {
    "fieldname": "col_break_rates",
@@ -75,7 +92,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Estado",
-   "options": "\nok\nwarning\nsin_datos",
+   "options": "\nok\nwarning\nincompleta\nsin_datos",
    "read_only": 1
   },
   {
@@ -149,7 +166,7 @@
    "write": 0
   }
  ],
- "sort_field": "designation",
+ "sort_field": "grade",
  "sort_order": "ASC",
  "track_changes": 0
 }
