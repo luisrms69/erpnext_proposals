@@ -16,6 +16,7 @@ Datos ficticios ``_PCO …``.
 import unittest
 
 import frappe
+from frappe.tests.utils import change_settings
 
 from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_company,
@@ -391,13 +392,17 @@ class TestProcurementContinuity(unittest.TestCase):
 		mfr2 = MFR + " 2"
 		if not frappe.db.exists("Manufacturer", mfr2):
 			frappe.get_doc({"doctype": "Manufacturer", "short_name": mfr2}).insert(ignore_permissions=True)
-		q, mr = self._mr_submitted([(EXT, 1, MFR, "EP-A", SUP), (EXT, 2, mfr2, "EP-B", SUP)])
-		rows = {r.name for r in q.required_items}
-		po = make_purchase_order_from_material_request(mr.name)
-		for it in po.items:
-			it.cost_center = self.cc
-		po.schedule_date = frappe.utils.today()
-		po.insert(ignore_permissions=True)
+		# Dos renglones del MISMO maestro externo (identidad distinta) en Material Request y en la OC derivada.
+		# ERPNext lo bloquea salvo Buying Settings.allow_multiple_items=1 (default 0). Se habilita SOLO mientras
+		# se insertan MR y OC (change_settings auto-restaura). Ver inventario Punto 26.
+		with change_settings("Buying Settings", {"allow_multiple_items": 1}):
+			q, mr = self._mr_submitted([(EXT, 1, MFR, "EP-A", SUP), (EXT, 2, mfr2, "EP-B", SUP)])
+			rows = {r.name for r in q.required_items}
+			po = make_purchase_order_from_material_request(mr.name)
+			for it in po.items:
+				it.cost_center = self.cc
+			po.schedule_date = frappe.utils.today()
+			po.insert(ignore_permissions=True)
 		self.__class__._docs.insert(0, ("Purchase Order", po.name))
 		self.assertEqual(len(po.items), 2, "dos renglones de compra independientes del mismo Item maestro")
 		ident = {(i.manufacturer, i.manufacturer_part_no) for i in po.items}

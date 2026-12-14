@@ -92,21 +92,20 @@ def _ensure_shared_masters() -> None:
 
 
 def get_test_item_group() -> str:
-	"""Devuelve un Item Group hoja de pruebas, determinista e idempotente.
+	"""Devuelve un Item Group hoja de pruebas DETERMINISTA y a prueba de contaminación.
 
-	- Si el site ya tiene algún Item Group hoja (`is_group=0`), devuelve ese (no ensucia).
-	- Si no hay ninguno (site de CI sin Setup Wizard), crea `_Test Proposals Item Group`
-	  colgando del primer grupo raíz disponible (`All Item Groups` u otro `is_group=1`),
-	  creando incluso la raíz si tampoco existe.
-	- Nunca depende de que el Setup Wizard haya sembrado `Services`/`Products`/etc.
+	SIEMPRE devuelve `_Test Proposals Item Group` colgando directamente de «All Item Groups» (raíz del
+	árbol, SIN perfil de captura). NO reutiliza un leaf arbitrario del site (`get_value(is_group=0)`) ni
+	cuelga de un `is_group=1` arbitrario: otro test (p. ej. test_configurator) puede dejar un subárbol con
+	`Item Group.proposal_capture_profile = bolsa_horas` y un leaf `is_group=0` dentro de él. En un site
+	FRESCO (CI) ese sería el único leaf disponible y, sin raíz comercial configurada, la herencia de perfil
+	sube sin tope y clasificaría el Item como «bolsa de horas» (misclasificación que rompe el `insert`).
+	Colgar de «All Item Groups» garantiza perfil convencional en cualquier site (fresco o acumulado).
 	"""
-	existing = frappe.db.get_value("Item Group", {"is_group": 0}, "name")
-	if existing:
-		return existing
-	parent = frappe.db.get_value("Item Group", {"is_group": 1}, "name")
-	if not parent:
-		parent = (
-			frappe.get_doc({"doctype": "Item Group", "item_group_name": "All Item Groups", "is_group": 1})
+	root = "All Item Groups"
+	if not frappe.db.exists("Item Group", root):
+		root = (
+			frappe.get_doc({"doctype": "Item Group", "item_group_name": root, "is_group": 1})
 			.insert(ignore_permissions=True)
 			.name
 		)
@@ -116,7 +115,7 @@ def get_test_item_group() -> str:
 				"doctype": "Item Group",
 				"item_group_name": TEST_ITEM_GROUP,
 				"is_group": 0,
-				"parent_item_group": parent,
+				"parent_item_group": root,
 			}
 		).insert(ignore_permissions=True)
 	return TEST_ITEM_GROUP

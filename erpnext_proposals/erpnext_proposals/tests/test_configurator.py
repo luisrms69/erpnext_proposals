@@ -103,6 +103,20 @@ class TestConfiguratorProfileResolution(unittest.TestCase):
 		_item(ITEM_OWN, LEAF, cfg.PROFILE_SERVICE, cls.uom)
 		frappe.db.commit()  # nosemgrep — fixtures de test
 
+	@classmethod
+	def tearDownClass(cls):
+		# Hermeticidad: eliminar EXCLUSIVAMENTE los registros creados por estas pruebas (ítems y el subárbol
+		# _Test CFG …, que incluye el grupo `bolsa_horas` ABOVE y su hoja is_group=0 LEAF). Sin esta limpieza,
+		# ese subárbol persiste en el site y contamina la clasificación de perfil de otros módulos de test.
+		# Orden: hijos antes que padres (ítems → hojas → ancestros).
+		for code in (ITEM_PLAIN, ITEM_OWN):
+			if frappe.db.exists("Item", code):
+				frappe.delete_doc("Item", code, force=True, ignore_permissions=True)
+		for grp in (LEAF, MID, ROOT, ABOVE):
+			if frappe.db.exists("Item Group", grp):
+				frappe.delete_doc("Item Group", grp, force=True, ignore_permissions=True)
+		frappe.db.commit()  # nosemgrep — limpieza de fixtures de test
+
 	def test_perfil_individual_de_item_se_ignora(self):
 		# Punto 11: la resolución es EXCLUSIVAMENTE por Item Group. ITEM_OWN tiene un valor individual
 		# (SERVICE) que debe IGNORARSE; resuelve por su FAMILIA igual que ITEM_PLAIN (ambos en LEAF).

@@ -759,9 +759,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		# cada una". Agregación descriptiva del mismo `line_effort`; Σ == line_labor (no recalcula totales).
 		_by_prof: dict = {}
 		for er in line_effort:
-			agg = _by_prof.setdefault(
-				er["grade"] or "—", {"grade": er["grade"], "hours": 0.0, "cost": 0.0}
-			)
+			agg = _by_prof.setdefault(er["grade"] or "—", {"grade": er["grade"], "hours": 0.0, "cost": 0.0})
 			agg["hours"] += flt(er["hours"])
 			agg["cost"] += flt(er["cost"])
 		effort_by_profile = list(_by_prof.values())

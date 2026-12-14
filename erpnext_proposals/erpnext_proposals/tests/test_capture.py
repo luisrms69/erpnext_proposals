@@ -9,6 +9,7 @@ particular (fabricante / No. de parte / proveedor / descripción), congelamiento
 import unittest
 
 import frappe
+from frappe.tests.utils import change_settings
 
 from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_company,
@@ -524,28 +525,31 @@ class TestCaptureSameMasterItem(unittest.TestCase):
 		)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		self.__class__._docs.append(("Quotation", doc.name))
-		# Dos productos con el MISMO Item maestro pero identidad particular distinta.
-		capture.add_products(
-			doc.name,
-			lines=[
-				{
-					"item_code": ITEM_A,
-					"qty": 1,
-					"cost": 100,
-					"margin_pct": 25,
-					"manufacturer": "_CAP Fab X",
-					"part_no": "X-1",
-				},
-				{
-					"item_code": ITEM_A,
-					"qty": 1,
-					"cost": 150,
-					"margin_pct": 25,
-					"manufacturer": "_CAP Fab Y",
-					"part_no": "Y-1",
-				},
-			],
-		)
+		# Dos productos con el MISMO Item maestro pero identidad particular distinta. ERPNext bloquea el ítem
+		# repetido salvo Selling Settings.allow_multiple_items=1 (default 0). Se habilita SOLO durante la
+		# captura (change_settings auto-restaura). Ver inventario Punto 26.
+		with change_settings("Selling Settings", {"allow_multiple_items": 1}):
+			capture.add_products(
+				doc.name,
+				lines=[
+					{
+						"item_code": ITEM_A,
+						"qty": 1,
+						"cost": 100,
+						"margin_pct": 25,
+						"manufacturer": "_CAP Fab X",
+						"part_no": "X-1",
+					},
+					{
+						"item_code": ITEM_A,
+						"qty": 1,
+						"cost": 150,
+						"margin_pct": 25,
+						"manufacturer": "_CAP Fab Y",
+						"part_no": "Y-1",
+					},
+				],
+			)
 		rows = [r for r in frappe.get_doc("Quotation", doc.name).items if r.item_code == ITEM_A]
 		self.assertEqual(len(rows), 2, "dos líneas independientes del mismo Item maestro")
 		identidades = {

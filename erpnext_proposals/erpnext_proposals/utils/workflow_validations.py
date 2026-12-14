@@ -173,9 +173,7 @@ def _validate_blocking(doc):
 		if r.include_in_proposal or r.is_internal_cost_task
 	]
 	for grade, status in commercial_grade_cost_issues(doc.get("company"), [r.get("grade") for r in costable]):
-		errors.append(
-			_("Categoría comercializable '{0}' sin costo determinado ({1}).").format(grade, status)
-		)
+		errors.append(_("Categoría comercializable '{0}' sin costo determinado ({1}).").format(grade, status))
 
 	if errors:
 		frappe.throw("<br>".join(errors), title=_("No se puede avanzar en el flujo"))

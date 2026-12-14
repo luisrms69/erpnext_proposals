@@ -11,6 +11,7 @@ Reutiliza el motor económico (margen) solo donde aplica, sin dependencias de Qu
 import unittest
 
 import frappe
+from frappe.tests.utils import change_settings
 
 from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_company,
@@ -123,19 +124,23 @@ class TestConfiguratorFromSalesAndPurchase(unittest.TestCase):
 		self.__class__._docs.append(("Sales Order", so.name))
 		self.assertFalse(so.items[0].get("prevdoc_docname"), "la OV no proviene de una Quotation")
 
-		capture.add_to_sales_order(
-			so.name,
-			lines=[
-				{
-					"item_code": PROD,
-					"qty": 2,
-					"cost": 75,
-					"margin_pct": 25,
-					"manufacturer": MFR,
-					"part_no": "SO-1",
-				}
-			],
-		)
+		# PROD ya está en la OV (renglón inicial); la captura agrega una 2ª línea del MISMO maestro con
+		# identidad particular. ERPNext lo bloquea salvo Selling Settings.allow_multiple_items=1 (default de
+		# fábrica 0). Se habilita SOLO durante la captura (change_settings auto-restaura). Ver inventario Punto 26.
+		with change_settings("Selling Settings", {"allow_multiple_items": 1}):
+			capture.add_to_sales_order(
+				so.name,
+				lines=[
+					{
+						"item_code": PROD,
+						"qty": 2,
+						"cost": 75,
+						"margin_pct": 25,
+						"manufacturer": MFR,
+						"part_no": "SO-1",
+					}
+				],
+			)
 		doc = frappe.get_doc("Sales Order", so.name)
 		added = [r for r in doc.items if r.rate == 100.0]  # 75 / (1 - 0.25) = 100
 		self.assertTrue(added, "precio por margen bruto aplicado en la OV")
@@ -174,21 +179,24 @@ class TestConfiguratorFromSalesAndPurchase(unittest.TestCase):
 		po.insert(ignore_permissions=True, ignore_mandatory=True)
 		self.__class__._docs.append(("Purchase Order", po.name))
 
-		capture.add_to_purchase_order(
-			po.name,
-			lines=[
-				{
-					"item_code": PROD,
-					"qty": 3,
-					"cost": 75,
-					"margin_pct": 25,  # debe IGNORARSE en compra
-					"manufacturer": MFR,
-					"part_no": "PO-9",
-					"schedule_date": frappe.utils.today(),
-					"cost_center": self.cc,
-				}
-			],
-		)
+		# PROD ya está en la OC; la captura agrega una 2ª línea del MISMO maestro. ERPNext lo bloquea salvo
+		# Buying Settings.allow_multiple_items=1 (default 0). Se habilita SOLO durante la captura. Ver Punto 26.
+		with change_settings("Buying Settings", {"allow_multiple_items": 1}):
+			capture.add_to_purchase_order(
+				po.name,
+				lines=[
+					{
+						"item_code": PROD,
+						"qty": 3,
+						"cost": 75,
+						"margin_pct": 25,  # debe IGNORARSE en compra
+						"manufacturer": MFR,
+						"part_no": "PO-9",
+						"schedule_date": frappe.utils.today(),
+						"cost_center": self.cc,
+					}
+				],
+			)
 		doc = frappe.get_doc("Purchase Order", po.name)
 		added = next(r for r in doc.items if r.qty == 3)
 		self.assertEqual(added.rate, 75.0, "compra usa el COSTO, SIN margen comercial (no 100)")
