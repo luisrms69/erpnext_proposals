@@ -143,6 +143,9 @@ def on_quotation_validate(doc, method=None):
 	# Fase 1 bis: precargar Items requeridos configurados por los Items vendidos nuevos, ANTES de generar
 	# el alcance, para que sus Scope Items entren en la misma pasada.
 	_autoload_required_items(doc)
+	# Registro centralizado de adquisiciones: espejo de abastecimiento de los productos vendidos comprables
+	# (sold_mirror). No aporta costo económico ni genera MR; se sincroniza (upsert/borrado) en cada guardado.
+	_sync_sold_mirror_required_items(doc)
 	# Las filas de `required_items` agregadas por `_autoload_required_items` en ESTE mismo `validate`
 	# aún no tienen `name` (Frappe nombra los children en `set_name_in_children`, que corre ANTES de
 	# `validate`). Sin name, `_generate_scope_items` grabaría `source_row=NULL` y rompería la identidad por
@@ -708,9 +711,98 @@ def _autoload_required_items(doc) -> None:
 					"auto_generated": 1,
 					# Trazabilidad propuesta → adquisición (ADR-0038): renglón vendido que dispara el componente.
 					"source_item_row": it.name,
+					# Registro centralizado: un insumo externo APORTA costo económico.
+					"requirement_kind": "external_input",
+					"provisioning_channel": _provisioning_channel(req, "external_input"),
 				},
 			)
 			present_required.add(req)
+
+
+def _item_is_nce(item_code: str) -> bool:
+	"""True si el Item pertenece al catálogo Microsoft NCE. Discriminador = `ms_product_id` (identificador
+	REAL de producto Microsoft; presente solo en los items del catálogo NCE). NO se usa `ms_catalog_active`:
+	ese flag de acti_customs tiene default=1 para TODO Item nuevo → no distingue NCE de un equipo ordinario.
+	El canal de aprovisionamiento NCE es INDEPENDIENTE de la clasificación económica (sold_mirror/external_input)."""
+	if not item_code:
+		return False
+	meta = frappe.get_meta("Item")
+	if not meta.has_field("ms_product_id"):
+		return False
+	return bool(frappe.db.get_value("Item", item_code, "ms_product_id"))
+
+
+def _provisioning_channel(item_code: str, requirement_kind: str) -> str:
+	"""Canal de aprovisionamiento DERIVADO (sin captura): nce si es Item NCE; si no, sales_order para el
+	producto vendido (su compra va por la cadena nativa OV → OC, NO genera MR) y material_request para el
+	insumo externo (compra genérica MR → OC)."""
+	if _item_is_nce(item_code):
+		return "nce"
+	return "sales_order" if requirement_kind == "sold_mirror" else "material_request"
+
+
+def _sync_sold_mirror_required_items(doc) -> None:
+	"""Registra en `required_items` un ESPEJO de abastecimiento por cada producto VENDIDO que requiere
+	adquisición (criterio: `is_purchase_item=1`, usando la configuración comercial del Item; NO mano de obra
+	propia ni actividades internas de PMO, que son `is_purchase_item=0`/Scope Items). Idempotente: inserta,
+	ACTUALIZA (qty/proveedor/costo/canal al cambiar la línea) y ELIMINA huérfanos (línea borrada o ya no
+	comprable). El espejo NO aporta costo económico (su costo ya está en la línea vendida: `requirement_kind=
+	sold_mirror`) y NO genera MR (su compra va por OV → OC: `provisioning_channel=sales_order`, salvo NCE).
+	Solo en Borrador (docstatus=0); en formalizadas no se toca."""
+	if doc.docstatus != 0:
+		return
+	# Líneas vendidas que requieren adquisición (capacidad comercial del Item = is_purchase_item).
+	purchasable = {}
+	for it in doc.get("items") or []:
+		if not it.item_code or not it.name:
+			continue
+		if frappe.db.get_value("Item", it.item_code, "is_purchase_item"):
+			purchasable[it.name] = it
+	# 1) Eliminar espejos auto huérfanos (línea origen ausente o ya no comprable). Preserva todo lo demás
+	#    (insumos externos, espejos manuales).
+	kept = []
+	for r in doc.get("required_items") or []:
+		if (
+			(r.get("requirement_kind") == "sold_mirror")
+			and r.get("auto_generated")
+			and (r.get("source_item_row") not in purchasable)
+		):
+			continue  # huérfano → drop
+		kept.append(r)
+	if len(kept) != len(doc.get("required_items") or []):
+		doc.set("required_items", kept)
+	# 2) Upsert espejo por línea comprable (identidad por `source_item_row`).
+	present = {
+		r.get("source_item_row"): r
+		for r in doc.get("required_items") or []
+		if r.get("requirement_kind") == "sold_mirror" and r.get("auto_generated")
+	}
+	for name, it in purchasable.items():
+		chan = _provisioning_channel(it.item_code, "sold_mirror")
+		vals = {
+			"item": it.item_code,
+			"qty": flt(it.qty) or 1.0,
+			"uom": it.get("uom") or frappe.db.get_value("Item", it.item_code, "stock_uom"),
+			"manufacturer": it.get("proposal_manufacturer"),
+			"manufacturer_part_no": it.get("proposal_manufacturer_part_no"),
+			"source_item_row": name,
+			"requirement_kind": "sold_mirror",
+			"provisioning_channel": chan,
+			"auto_generated": 1,
+			# Presupuesto autorizado = costo congelado de la línea vendida (misma fuente; NO se recaptura).
+			"frozen_cost_rate": it.get("proposal_frozen_cost_rate"),
+			"frozen_cost_source": it.get("proposal_frozen_cost_source"),
+			"frozen_cost_currency": it.get("proposal_frozen_cost_currency"),
+			"frozen_cost_source_amount": it.get("proposal_frozen_cost_source_amount"),
+			"frozen_cost_source_currency": it.get("proposal_frozen_cost_source_currency"),
+			"frozen_cost_exchange_rate": it.get("proposal_frozen_cost_exchange_rate"),
+		}
+		row = present.get(name)
+		if row:
+			for k, v in vals.items():
+				row.set(k, v)
+		else:
+			doc.append("required_items", vals)
 
 
 def _assign_pending_required_item_names(doc) -> None:
@@ -748,6 +840,10 @@ def _source_rows(doc) -> list:
 				}
 			)
 	for ri in doc.get("required_items") or []:
+		# El espejo de abastecimiento (sold_mirror) NO aporta alcance: su Scope ya proviene de la línea
+		# vendida de origen. Incluirlo duplicaría Scope Items / actividades. Es solo registro de adquisición.
+		if ri.get("requirement_kind") == "sold_mirror":
+			continue
 		if ri.item:
 			rows.append(
 				{

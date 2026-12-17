@@ -145,6 +145,54 @@ def commercial_grade_query(
 	return [[g] for g in get_commercial_grades(company) if t in g.lower()]
 
 
+@frappe.whitelist()
+def commercial_sales_item_query(
+	doctype: str | None = None,
+	txt: str | None = None,
+	searchfield: str | None = None,
+	start: int = 0,
+	page_len: int = 20,
+	filters: dict | None = None,
+) -> list:
+	"""Link-query del selector «Producto o servicio» del configurador (ADR-0038): Items **vendibles y
+	activos** acotados a la **familia TERMINAL elegida** (``filters.item_group``) o, si aún no se eligió
+	familia, al **subárbol de la raíz comercial** de la Company (``commercial_root_item_group`` de Proposal
+	Settings). **Nunca** devuelve Items fuera de la raíz comercial (sin raíz configurada → lista vacía).
+	Mecanismo NATIVO de Frappe (``get_query → query``); reutiliza el mismo selector/diálogo, no agrega
+	configuración. Devuelve ``[[item_code, item_name], …]``."""
+	filters = filters or {}
+	company = filters.get("company")
+	item_group = filters.get("item_group")
+	item_filters = {"is_sales_item": 1, "disabled": 0}
+	if item_group:
+		item_filters["item_group"] = item_group  # familia terminal elegida
+	else:
+		root = commercial_root_item_group(company)
+		if not root:
+			return []  # sin raíz comercial no se acota: no ofrecer Items (evita todo el sistema)
+		rg = frappe.db.get_value("Item Group", root, ["lft", "rgt"], as_dict=True)
+		if not rg:
+			return []
+		subtree = frappe.get_all(
+			"Item Group", filters={"lft": [">=", rg.lft], "rgt": ["<=", rg.rgt]}, pluck="name"
+		)
+		item_filters["item_group"] = ["in", subtree or ["__none__"]]
+	or_filters = None
+	if txt:
+		like = f"%{txt}%"
+		or_filters = {"name": ["like", like], "item_name": ["like", like]}
+	rows = frappe.get_all(
+		"Item",
+		filters=item_filters,
+		or_filters=or_filters,
+		fields=["name", "item_name"],
+		order_by="item_name asc",
+		start=int(start or 0),
+		page_length=int(page_len or 20),
+	)
+	return [[r.name, r.item_name] for r in rows]
+
+
 def commercial_grade_cost_issues(company: str | None, grades) -> list[tuple]:
 	"""``(grade, status)`` de las categorías **comercializables** presentes en ``grades`` cuyo costo NO es
 	usable (``incompleta``/``sin_datos``/ausente). Base del bloqueo de formalización. Las categorías no

@@ -2,6 +2,47 @@
 
 ## [No liberado]
 
+### Fixed — Captura comercial (configurador) y layout de Quotation
+
+- **Selector «Agregar producto o servicio»:** la familia se restringe a familias **terminales**
+  (`is_group=0`) del subárbol de la raíz comercial; el producto se resuelve con una link-query de
+  servidor (`commercial_sales_item_query`) acotada a la familia terminal elegida o, si no hay, al
+  subárbol de la raíz comercial — nunca a todo el sistema ni a ítems administrativos.
+- **Fila vacía inicial:** las tres rutas de captura (producto, servicio, bolsa de horas) reutilizan la
+  fila vacía inicial que ERPNext deja en un documento nuevo (helper `CFG._claim_item_row`, mismo
+  mecanismo del cotizador Microsoft) en vez de dejarla huérfana — resuelve el bloqueo de guardado.
+- **Layout de Quotation:** se corrige la referencia rota del Custom Field `proposal_financing_section`
+  (`insert_after` apuntaba a `proposal_contract_term_override`, inexistente) → `proposal_contract_term_months`.
+  Reconecta la cadena de secciones (financiamiento → alcance → artículos requeridos), que en un `migrate`
+  fresco (staging) quedaban mal ubicadas.
+
+### Added — Registro centralizado de adquisiciones (espejo de abastecimiento)
+
+Centraliza TODOS los requerimientos de abastecimiento en `Proposal Required Item` (DocType propio),
+sin motor paralelo ni DocType nuevo, y sin alterar el motor económico ni los flujos nativos.
+
+- **Esquema (`Proposal Required Item`, aplicado por `migrate`):** `requirement_kind`
+  (`external_input` | `sold_mirror`) y `provisioning_channel` (`material_request` | `sales_order` |
+  `nce` | `none`), ambos `read_only`.
+- **Espejo de abastecimiento (`sold_mirror`):** por cada línea VENDIDA comprable (`is_purchase_item=1`)
+  se registra —solo en Borrador, idempotente— un espejo con qty/identidad/presupuesto. **No aporta
+  costo económico** (su costo ya vive en la línea vendida → sin doble conteo) y **no genera Material
+  Request** (su compra va por la cadena nativa Orden de Venta → Orden de Compra). La mano de obra propia
+  y las actividades internas (PMO) no generan espejo (`is_purchase_item=0`).
+- **Canal de aprovisionamiento derivado:** `nce` para Items del catálogo Microsoft (discriminador
+  `ms_product_id`), `sales_order` para el producto vendido, `material_request` para el insumo externo.
+- **Trazabilidad:** nuevo Custom Field `Material Request Item.proposal_required_item` (Data, read-only)
+  poblado al generar el MR; fluye por `material_request_item` → `purchase_order_item`.
+- **Consumidores de costo (`economic_calendar`, reporte `profitability_estimate`):** ambos omiten
+  `sold_mirror` (evita doble conteo). Addendas: el espejo queda fuera del fingerprint económico y
+  dentro de uno nuevo de `procurement`.
+
+### Fixed — Discriminador NCE por `ms_product_id`
+
+`_item_is_nce` ahora clasifica el canal NCE por `ms_product_id` (identificador real de producto
+Microsoft), no por `ms_catalog_active` (cuyo default antiguo marcaba a TODO Item). Sin este cambio, un
+equipo ordinario se enrutaba por el canal `nce` en lugar de `sales_order`.
+
 ### Added — Configurador comercial integral (ADR-0038)
 
 Implementación del configurador comercial descrito en el ADR-0038, **genérico e independiente de cualquier

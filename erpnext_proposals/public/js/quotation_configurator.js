@@ -27,6 +27,24 @@ CFG._global = function (path) {
 	return path.split(".").reduce((o, k) => (o ? o[k] : undefined), window);
 };
 
+// Fuente ÚNICA del alta de líneas del configurador en `items`. Reutiliza la fila vacía inicial que
+// ERPNext deja en un documento NUEVO (mismo criterio probado del cotizador Microsoft: `__islocal` sin
+// item_code/qty/rate) en vez de crear una segunda fila con `add_child` y dejar la vacía HUÉRFANA —esa
+// fila vacía bloquea el guardado y el grid la re-crea al borrarla—. En un documento ya guardado (sin
+// fila vacía inicial) agrega con `add_child` normal. TODAS las capturas (producto, servicio, bolsa de
+// horas) pasan por aquí para no dejar filas vacías. No elimina filas ni toca la validación fiscal.
+CFG._claim_item_row = function (frm, values) {
+	let row = (frm.doc.items || []).find(
+		(it) => it.__islocal && !it.item_code && !flt(it.qty) && !flt(it.rate)
+	);
+	if (row) {
+		Object.assign(row, values);
+	} else {
+		row = frm.add_child("items", values);
+	}
+	return row;
+};
+
 // --- Paso 1: navegar la familia comercial y elegir el Item ------------------------------------------
 // ÚNICA diferencia respecto al modal original: el campo «Familia comercial» se filtra al subárbol de la
 // categoría raíz del catálogo (commercial_root_item_group en Proposal Settings) con el filtro NATIVO de
@@ -41,9 +59,14 @@ CFG.open = function (frm) {
 					fieldname: "item_group",
 					label: __("Familia comercial"),
 					options: "Item Group",
-					description: __("Navega la jerarquía comercial de grupos."),
+					description: __(
+						"Navega la jerarquía comercial; selecciona una familia terminal."
+					),
 					get_query: () =>
-						g ? { filters: { lft: [">=", g.lft], rgt: ["<=", g.rgt] } } : {},
+						// Solo familias TERMINALES (is_group=0) del subárbol de la raíz comercial.
+						g
+							? { filters: { lft: [">=", g.lft], rgt: ["<=", g.rgt], is_group: 0 } }
+							: { filters: { is_group: 0 } },
 				},
 				{
 					fieldtype: "Link",
@@ -51,12 +74,16 @@ CFG.open = function (frm) {
 					label: __("Producto o servicio"),
 					options: "Item",
 					reqd: 1,
-					get_query: () => {
-						const ig = d.get_value("item_group");
-						const filters = { is_sales_item: 1, disabled: 0 };
-						if (ig) filters.item_group = ig;
-						return { filters };
-					},
+					get_query: () => ({
+						// Link-query NATIVA de servidor: vendibles + activos, acotados a la familia
+						// terminal elegida o, si aún no se elige, al subárbol de la raíz comercial
+						// (nunca todo el sistema). No sustituye el selector; solo corrige el filtro.
+						query: TPL + ".commercial_sales_item_query",
+						filters: {
+							company: frm.doc.company,
+							item_group: d.get_value("item_group") || "",
+						},
+					}),
 				},
 				{ fieldtype: "HTML", fieldname: "hint" },
 			],
@@ -206,7 +233,8 @@ CFG.capture_products = function (frm, item_group, item_code, item_name) {
 CFG._add_product_line = async function (frm, item_code, d) {
 	let row;
 	try {
-		row = frm.add_child("items", { item_code, qty: flt(d.get_value("qty")) || 1 });
+		const qty = flt(d.get_value("qty")) || 1;
+		row = CFG._claim_item_row(frm, { item_code, qty });
 		await frm.script_manager.trigger("item_code", row.doctype, row.name);
 		if (d.get_value("supplier")) row.proposal_supplier = d.get_value("supplier");
 		if (d.get_value("manufacturer")) row.proposal_manufacturer = d.get_value("manufacturer");
@@ -505,7 +533,7 @@ CFG.capture_service = function (frm, item_code, item_name) {
 				// Línea de servicio NATIVA (en memoria): el evento nativo `item_code` puebla nombre/UdM/
 				// factor y el precio de lista. El precio capturado (opcional) prevalece; si se omite, se
 				// conserva el de lista. El comportamiento económico lo resuelve el motor económico en `validate`.
-				const row = frm.add_child("items", { item_code, qty: 1 });
+				const row = CFG._claim_item_row(frm, { item_code, qty: 1 });
 				await frm.script_manager.trigger("item_code", row.doctype, row.name);
 				const price = flt(d.get_value("price"));
 				if (price) await frappe.model.set_value(row.doctype, row.name, "rate", price);
@@ -667,7 +695,7 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			try {
 				// Línea de bolsa NATIVA: qty = horas comercializadas; el evento nativo `item_code` puebla
 				// nombre/UdM/factor; luego la tarifa comercial por hora prevalece sobre la de lista.
-				const row = frm.add_child("items", { item_code, qty: hours });
+				const row = CFG._claim_item_row(frm, { item_code, qty: hours });
 				await frm.script_manager.trigger("item_code", row.doctype, row.name);
 				await frappe.model.set_value(row.doctype, row.name, "rate", unit_rate);
 				frm.refresh_field("items");

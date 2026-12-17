@@ -16,6 +16,8 @@
   "identity_col",
   "description",
   "source_item_row",
+  "requirement_kind",
+  "provisioning_channel",
   "auto_generated",
   "cost_snapshot_section",
   "frozen_cost_rate",
@@ -104,6 +106,25 @@
    "fieldname": "source_item_row",
    "fieldtype": "Data",
    "label": "Renglón de origen",
+   "read_only": 1
+  },
+  {
+   "default": "external_input",
+   "description": "Discriminador económico: external_input = insumo externo que APORTA costo; sold_mirror = espejo de un producto vendido cuyo costo YA está en la línea comercial (no aporta costo; evita doble conteo). No depende de source_item_row (un insumo externo legítimo también puede ligarse a un renglón comercial).",
+   "fieldname": "requirement_kind",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Tipo de requerimiento",
+   "options": "external_input\nsold_mirror",
+   "read_only": 1
+  },
+  {
+   "default": "material_request",
+   "description": "Canal de aprovisionamiento (derivado automáticamente, independiente del tipo económico): material_request = compra genérica vía Material Request → OC; sales_order = producto vendido, compra por la cadena nativa Orden de Venta → OC (NO genera MR, evita duplicar); nce = licenciamiento Microsoft NCE (flujo especializado acti_customs); none = sin aprovisionamiento.",
+   "fieldname": "provisioning_channel",
+   "fieldtype": "Select",
+   "label": "Canal de aprovisionamiento",
+   "options": "material_request\nsales_order\nnce\nnone",
    "read_only": 1
   },
   {

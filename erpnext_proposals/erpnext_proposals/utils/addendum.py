@@ -335,6 +335,9 @@ def _addendum_delta_payload(doc) -> dict:
 		}
 		for s in (doc.get("quotation_scope_items") or [])
 	]
+	# ECONÓMICO: solo insumos externos (external_input) aportan costo. Los espejos de abastecimiento
+	# (sold_mirror) se EXCLUYEN aquí: su costo ya está en la línea vendida (en `revenue`), contarlos
+	# produciría un falso delta económico de addenda.
 	external = [
 		{
 			"item": r.get("item") or "",
@@ -346,11 +349,31 @@ def _addendum_delta_payload(doc) -> dict:
 			"billing_interval_count": int(r.get("billing_interval_count") or 0),
 		}
 		for r in (doc.get("required_items") or [])
+		if r.get("requirement_kind") != "sold_mirror"
+	]
+	# ADQUISICIÓN: condiciones de compra de TODOS los requerimientos (incl. espejos). Detecta cambios
+	# legítimos de cantidad, proveedor, costo presupuestado, canal e identidad SIN mezclarlos con el delta
+	# económico. Así un cambio de proveedor/cantidad/costo de un espejo SÍ se detecta como addenda.
+	procurement = [
+		{
+			"item": r.get("item") or "",
+			"qty": flt(r.get("qty"), 6),
+			"uom": r.get("uom") or "",
+			"supplier": r.get("supplier") or "",
+			"manufacturer": r.get("manufacturer") or "",
+			"manufacturer_part_no": r.get("manufacturer_part_no") or "",
+			"frozen_cost_rate": flt(r.get("frozen_cost_rate"), 6),
+			"requirement_kind": r.get("requirement_kind") or "external_input",
+			"provisioning_channel": r.get("provisioning_channel") or "",
+			"source_item_row": r.get("source_item_row") or "",
+		}
+		for r in (doc.get("required_items") or [])
 	]
 	return {
 		"revenue": _canon_sort(revenue),
 		"labor": _canon_sort(labor),
 		"external": _canon_sort(external),
+		"procurement": _canon_sort(procurement),
 	}
 
 

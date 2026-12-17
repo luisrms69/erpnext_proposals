@@ -204,6 +204,10 @@ def get_profitability_data(quotation_name: str) -> dict:
 		)
 
 	for ri in quotation.get("required_items") or []:
+		# Espejo de abastecimiento (sold_mirror): su costo YA está en la línea vendida de origen; aquí NO se
+		# suma (evita doble conteo en la evaluación de rentabilidad). Es solo registro/trazabilidad de compra.
+		if ri.get("requirement_kind") == "sold_mirror":
+			continue
 		rate, source = _external(
 			ri.item,
 			ri.get("uom"),
