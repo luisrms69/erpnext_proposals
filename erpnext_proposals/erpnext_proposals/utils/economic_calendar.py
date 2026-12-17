@@ -856,6 +856,10 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		)
 
 	for row in doc.get("required_items") or []:
+		# Espejo de abastecimiento (sold_mirror): su costo YA está contabilizado en la línea vendida de
+		# origen. NO aporta costo económico aquí (evita doble conteo). Es solo registro/trazabilidad de compra.
+		if row.get("requirement_kind") == "sold_mirror":
+			continue
 		behavior, interval, count = _effective_behavior(
 			row, row.item, is_frozen, company, _REQUIRED_FROZEN_FIELDS
 		)

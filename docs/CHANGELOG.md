@@ -2,6 +2,33 @@
 
 ## [No liberado]
 
+### Added — Registro centralizado de adquisiciones (espejo de abastecimiento)
+
+Centraliza TODOS los requerimientos de abastecimiento en `Proposal Required Item` (DocType propio),
+sin motor paralelo ni DocType nuevo, y sin alterar el motor económico ni los flujos nativos.
+
+- **Esquema (`Proposal Required Item`, aplicado por `migrate`):** `requirement_kind`
+  (`external_input` | `sold_mirror`) y `provisioning_channel` (`material_request` | `sales_order` |
+  `nce` | `none`), ambos `read_only`.
+- **Espejo de abastecimiento (`sold_mirror`):** por cada línea VENDIDA comprable (`is_purchase_item=1`)
+  se registra —solo en Borrador, idempotente— un espejo con qty/identidad/presupuesto. **No aporta
+  costo económico** (su costo ya vive en la línea vendida → sin doble conteo) y **no genera Material
+  Request** (su compra va por la cadena nativa Orden de Venta → Orden de Compra). La mano de obra propia
+  y las actividades internas (PMO) no generan espejo (`is_purchase_item=0`).
+- **Canal de aprovisionamiento derivado:** `nce` para Items del catálogo Microsoft (discriminador
+  `ms_product_id`), `sales_order` para el producto vendido, `material_request` para el insumo externo.
+- **Trazabilidad:** nuevo Custom Field `Material Request Item.proposal_required_item` (Data, read-only)
+  poblado al generar el MR; fluye por `material_request_item` → `purchase_order_item`.
+- **Consumidores de costo (`economic_calendar`, reporte `profitability_estimate`):** ambos omiten
+  `sold_mirror` (evita doble conteo). Addendas: el espejo queda fuera del fingerprint económico y
+  dentro de uno nuevo de `procurement`.
+
+### Fixed — Discriminador NCE por `ms_product_id`
+
+`_item_is_nce` ahora clasifica el canal NCE por `ms_product_id` (identificador real de producto
+Microsoft), no por `ms_catalog_active` (cuyo default antiguo marcaba a TODO Item). Sin este cambio, un
+equipo ordinario se enrutaba por el canal `nce` en lugar de `sales_order`.
+
 ### Added — Configurador comercial integral (ADR-0038)
 
 Implementación del configurador comercial descrito en el ADR-0038, **genérico e independiente de cualquier

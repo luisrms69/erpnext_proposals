@@ -89,6 +89,9 @@ def make_material_request(quotation: str):
 				"manufacturer_part_no": a.get("manufacturer_part_no"),
 				# Identidad + marcador de trazabilidad por renglón (fluye nativamente a la OC).
 				"description": f"{desc}\n{_PRI_MARKER.format(row=a['source_row'])}",
+				# Trazabilidad robusta por requerimiento: name de la fila hija Proposal Required Item (Data).
+				# Fluye por los enlaces nativos material_request_item → purchase_order_item hacia OC/Factura.
+				"proposal_required_item": a["source_row"],
 				"project": project,
 			},
 		)

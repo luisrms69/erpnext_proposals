@@ -295,6 +295,8 @@ def _append_externals(doc, externals: list) -> list:
 		item = ext.get("item")
 		if not item:
 			continue
+		from erpnext_proposals.erpnext_proposals.utils.quotation import _provisioning_channel
+
 		rows.append(
 			doc.append(
 				"required_items",
@@ -306,6 +308,9 @@ def _append_externals(doc, externals: list) -> list:
 					"manufacturer_part_no": ext.get("part_no"),
 					"supplier": ext.get("supplier"),
 					"description": ext.get("description"),
+					# Registro centralizado: insumo externo que APORTA costo; canal derivado (nce/material_request).
+					"requirement_kind": "external_input",
+					"provisioning_channel": _provisioning_channel(item, "external_input"),
 				},
 			)
 		)

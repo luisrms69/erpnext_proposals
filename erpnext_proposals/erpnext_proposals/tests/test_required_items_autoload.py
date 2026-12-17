@@ -227,7 +227,14 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 
 	@staticmethod
 	def _required(name):
-		return [(r.item, r.auto_generated) for r in frappe.get_doc("Quotation", name).get("required_items")]
+		# Este módulo prueba el autoload RULE-BASED (insumos externos). Los espejos de abastecimiento
+		# (sold_mirror) de productos vendidos comprables son otra categoría (registro, sin costo) y se
+		# excluyen aquí para asertar exactamente la semántica de external_input.
+		return [
+			(r.item, r.auto_generated)
+			for r in frappe.get_doc("Quotation", name).get("required_items")
+			if r.get("requirement_kind") != "sold_mirror"
+		]
 
 	@staticmethod
 	def _scope_pairs(name):

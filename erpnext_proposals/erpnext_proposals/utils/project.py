@@ -480,6 +480,12 @@ def procurement_occurrences(quotation) -> list:
 	for ri in quotation.get("required_items") or []:
 		if not ri.item or ri.name in scope_source_rows or ri.item in scope_item_codes:
 			continue
+		# Solo el canal `material_request` genera aprovisionamiento aquí. Se EXCLUYEN: `sales_order` (producto
+		# vendido → compra por la cadena nativa OV → OC, evita duplicar) y `nce` (licenciamiento Microsoft →
+		# flujo especializado acti_customs). `None`/vacío = compat. legacy de insumos externos → material_request.
+		channel = ri.get("provisioning_channel")
+		if channel and channel != "material_request":
+			continue
 		item_name = frappe.db.get_value("Item", ri.item, "item_name") or ri.item
 		out.append(
 			{

@@ -256,20 +256,24 @@ class TestProposalVersioning(unittest.TestCase):
 	def test_b3_01_required_items_preserved_semantics(self):
 		"""#1 La nueva versión conserva nº de filas + item/qty/uom/auto_generated."""
 		old = self._rejected_with_required([(self.req_a, 3)])
-		self.assertEqual(len(old.required_items), 1)
+		# Se asertan los INSUMOS EXTERNOS (external_input); los espejos (sold_mirror) de ítems vendidos
+		# comprables son otra categoría (registro, sin costo), regenerada por versión → se excluyen aquí.
+		old_ext = [r for r in old.required_items if r.get("requirement_kind") != "sold_mirror"]
+		self.assertEqual(len(old_ext), 1)
 		v2 = self._version_of(old.name)
-		self.assertEqual(len(v2.required_items), 1, "misma cantidad de Required Items")
-		r = v2.required_items[0]
+		v2_ext = [r for r in v2.required_items if r.get("requirement_kind") != "sold_mirror"]
+		self.assertEqual(len(v2_ext), 1, "misma cantidad de Required Items (external_input)")
+		r = v2_ext[0]
 		self.assertEqual(r.item, self.req_a)
 		self.assertEqual(r.qty, 3)
 		self.assertEqual(r.uom, "E48 - Servicio")
-		self.assertEqual(r.auto_generated, old.required_items[0].auto_generated, "auto_generated se conserva")
+		self.assertEqual(r.auto_generated, old_ext[0].auto_generated, "auto_generated se conserva")
 
 	def test_b3_02_multiple_required_items_preserved(self):
 		"""#2 Multiplicidad y valores de cada fila se conservan."""
 		old = self._rejected_with_required([(self.req_a, 2), (self.req_b, 5)])
 		v2 = self._version_of(old.name)
-		by_item = {r.item: r for r in v2.required_items}
+		by_item = {r.item: r for r in v2.required_items if r.get("requirement_kind") != "sold_mirror"}
 		self.assertEqual(set(by_item), {self.req_a, self.req_b})
 		self.assertEqual(by_item[self.req_a].qty, 2)
 		self.assertEqual(by_item[self.req_b].qty, 5)
@@ -308,7 +312,9 @@ class TestProposalVersioning(unittest.TestCase):
 		"""#5 Versión sin Required Items: comportamiento intacto (0 filas, sin error)."""
 		old = self._rejected_with_required([])  # rechazada dedicada, sin Required Items
 		v2 = self._version_of(old.name, reason="Regresión sin required B3")
-		self.assertEqual(list(v2.get("required_items") or []), [])
+		# Sin INSUMOS EXTERNOS (external_input); los espejos de abastecimiento son otra categoría.
+		v2_ext = [r for r in (v2.get("required_items") or []) if r.get("requirement_kind") != "sold_mirror"]
+		self.assertEqual(v2_ext, [])
 
 	# ── Schema tests ──────────────────────────────────────────────────────────
 
