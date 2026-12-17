@@ -2,6 +2,20 @@
 
 ## [No liberado]
 
+### Fixed — Captura comercial (configurador) y layout de Quotation
+
+- **Selector «Agregar producto o servicio»:** la familia se restringe a familias **terminales**
+  (`is_group=0`) del subárbol de la raíz comercial; el producto se resuelve con una link-query de
+  servidor (`commercial_sales_item_query`) acotada a la familia terminal elegida o, si no hay, al
+  subárbol de la raíz comercial — nunca a todo el sistema ni a ítems administrativos.
+- **Fila vacía inicial:** las tres rutas de captura (producto, servicio, bolsa de horas) reutilizan la
+  fila vacía inicial que ERPNext deja en un documento nuevo (helper `CFG._claim_item_row`, mismo
+  mecanismo del cotizador Microsoft) en vez de dejarla huérfana — resuelve el bloqueo de guardado.
+- **Layout de Quotation:** se corrige la referencia rota del Custom Field `proposal_financing_section`
+  (`insert_after` apuntaba a `proposal_contract_term_override`, inexistente) → `proposal_contract_term_months`.
+  Reconecta la cadena de secciones (financiamiento → alcance → artículos requeridos), que en un `migrate`
+  fresco (staging) quedaban mal ubicadas.
+
 ### Added — Registro centralizado de adquisiciones (espejo de abastecimiento)
 
 Centraliza TODOS los requerimientos de abastecimiento en `Proposal Required Item` (DocType propio),

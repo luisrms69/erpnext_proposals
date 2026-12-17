@@ -3211,7 +3211,7 @@
   "in_list_view": 0,
   "in_preview": 0,
   "in_standard_filter": 0,
-  "insert_after": "proposal_contract_term_override",
+  "insert_after": "proposal_contract_term_months",
   "is_system_generated": 0,
   "is_virtual": 0,
   "label": "Financiamiento CAPEX",
