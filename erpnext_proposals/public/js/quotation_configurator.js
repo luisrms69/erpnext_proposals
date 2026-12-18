@@ -14,13 +14,31 @@ const TPL = "erpnext_proposals.erpnext_proposals.utils.configurator";
 frappe.ui.form.on("Quotation", {
 	refresh(frm) {
 		if (frm.doc.docstatus !== 0) return; // solo en Borrador
-		frm.add_custom_button(
-			__("Agregar producto o servicio"),
-			() => CFG.open(frm),
-			__("Configurador")
-		);
+		// Botón DIRECTO (sin submenú «Configurador»); abre el asistente visual. Para incorporaciones
+		// posteriores en una propuesta ya con cliente/items, el asistente muestra solo familias + búsqueda.
+		frm.add_custom_button(__("Agregar producto o servicio"), () => CFG.openWizard(frm));
+		CFG._maybeAutoOpenWizard(frm);
 	},
 });
+
+// Auto-apertura del asistente en una Quotation NUEVA, con guardas (no interferir con Frappe CRM ni con
+// la precarga asíncrona de `erpnext_quotation_prefill.js`, no reabrir en cada refresh, no en existentes).
+CFG._maybeAutoOpenWizard = function (frm) {
+	if (frm.__ep_wizard_shown) return; // una sola vez por formulario
+	if (!frm.is_new() || frm.doc.docstatus !== 0) return; // solo documentos nuevos en Borrador
+	// Origen CRM: nunca auto-abrir (la precarga del Deal maneja cliente/items).
+	if (frm.doc.crm_deal || (frappe.route_options && frappe.route_options.crm_deal)) return;
+	if ((frm.doc.items || []).some((i) => i.item_code)) return; // ya hay items (precarga)
+	frm.__ep_wizard_shown = true; // marca ANTES del defer para no encolar múltiples por refresh
+	// Diferir para dejar que la precarga ASÍNCRONA del CRM (frappe.call en onload) asiente los items;
+	// re-verificar las guardas justo antes de abrir.
+	setTimeout(() => {
+		if (!frm.is_new() || frm.doc.docstatus !== 0) return;
+		if (frm.doc.crm_deal || (frappe.route_options && frappe.route_options.crm_deal)) return;
+		if ((frm.doc.items || []).some((i) => i.item_code)) return;
+		CFG.openWizard(frm);
+	}, 700);
+};
 
 CFG._global = function (path) {
 	// Resuelve un dotted-path global del handler de catálogo externo (p. ej. "<app>.<ns>.<abrir_dialogo>").
@@ -43,6 +61,304 @@ CFG._claim_item_row = function (frm, values) {
 		row = frm.add_child("items", values);
 	}
 	return row;
+};
+
+// Homologa las acciones de TODOS los configuradores especializados con los botones NATIVOS del
+// `frappe.ui.Dialog`: «Agregar» (incorpora y regresa a la cotización), «Agregar y seleccionar otro»
+// (incorpora y regresa al asistente inicial) y «Regresar» (vuelve al asistente SIN incorporar).
+// `addFn` devuelve Promise<boolean> (true si incorporó; false si validación/error — no cierra).
+CFG._wireConfigActions = function (frm, d, addFn) {
+	d.set_primary_action(__("Agregar"), async () => {
+		if (await addFn()) d.hide();
+	});
+	d.set_secondary_action_label(__("Agregar y seleccionar otro"));
+	d.set_secondary_action(async () => {
+		if (await addFn()) {
+			d.hide();
+			CFG.openWizard(frm);
+		}
+	});
+	d.add_custom_action(__("Regresar"), () => {
+		d.hide();
+		CFG.openWizard(frm);
+	});
+};
+
+// --- Asistente inicial (modal nativo + tarjetas de familia) -----------------------------------------
+// Contenedor: frappe.ui.Dialog. Campos de captura/selección: controles NATIVOS (Link cliente, Data
+// referencia, Link producto con la link-query corregida). Las TARJETAS son solo presentación visual de
+// las familias comerciales (generadas desde `commercial_families`) y solo enlazan con la lógica existente
+// (commercial_sales_item_query → resolve_profile → CFG.dispatch → configuradores especializados, que
+// reutilizan CFG._claim_item_row). No duplica consultas, validaciones ni captura.
+CFG.openWizard = function (frm) {
+	// Prefill con los valores VIGENTES del documento (controles nativos). Tres bloques visuales.
+	const curCustomer = frm.doc.quotation_to === "Customer" ? frm.doc.party_name || "" : "";
+	const fields = [
+		{ fieldtype: "Section Break", label: __("Datos comerciales") },
+		{
+			fieldtype: "Link",
+			fieldname: "wiz_customer",
+			label: __("Cliente"),
+			options: "Customer",
+			default: curCustomer,
+		},
+		{ fieldtype: "Column Break" },
+		{
+			fieldtype: "Data",
+			fieldname: "wiz_group",
+			label: __("Referencia HubSpot/CRM (opcional)"),
+			default: frm.doc.proposal_group || "",
+		},
+		{ fieldtype: "Section Break", label: __("Condiciones comerciales") },
+		{
+			fieldtype: "Link",
+			fieldname: "wiz_currency",
+			label: __("Moneda de cotización"),
+			options: "Currency",
+			default: frm.doc.currency || "",
+			description: __("Se precarga de la predeterminada del cliente; puedes cambiarla."),
+		},
+		{ fieldtype: "Section Break", label: __("Selección de productos y servicios") },
+		{
+			fieldtype: "Link",
+			fieldname: "wiz_item",
+			label: __("Buscar producto o servicio"),
+			options: "Item",
+			get_query: () => ({
+				query: TPL + ".commercial_sales_item_query",
+				filters: { company: frm.doc.company, item_group: CFG._wizFamily || "" },
+			}),
+		},
+		{ fieldtype: "HTML", fieldname: "families" },
+	];
+
+	CFG._wizFamily = ""; // familia activa para acotar el Link de producto
+	const d = new frappe.ui.Dialog({
+		title: __("Asistente de propuesta"),
+		size: "large",
+		fields,
+		primary_action_label: __("Continuar"),
+		primary_action: async () => {
+			const item = d.get_value("wiz_item");
+			if (!item) {
+				frappe.show_alert({
+					message: __("Elige una familia o busca un producto."),
+					indicator: "orange",
+				});
+				return;
+			}
+			await CFG._wizApplyHeader(frm, d);
+			CFG._wizDispatch(frm, d, item, CFG._wizFamily);
+		},
+		secondary_action_label: __("Omitir (captura nativa)"),
+		secondary_action: () => d.hide(),
+	});
+	// Moneda: si el vendedor la cambia EXPRESAMENTE, se marca «touched» (su elección no se pisa). El cambio
+	// programático al elegir cliente se suprime con `_wizSuppressCurrency` para no marcar touched falsamente.
+	d.fields_dict.wiz_currency.df.onchange = () => {
+		if (!d._wizSuppressCurrency) d._wizCurrencyTouched = true;
+	};
+	// Al elegir cliente en el asistente: actualizar la moneda MOSTRADA con la predeterminada nativa del
+	// Customer (solo si el vendedor no la fijó expresamente). La sincronización autoritativa al documento
+	// (lista + moneda nativas) ocurre en _wizApplyHeader al fijar party_name.
+	d.fields_dict.wiz_customer.df.onchange = () => {
+		const cust = d.get_value("wiz_customer");
+		if (!cust || d._wizCurrencyTouched) return;
+		frappe.db.get_value("Customer", cust, "default_currency").then((r) => {
+			const dc = (r.message || {}).default_currency;
+			if (dc && !d._wizCurrencyTouched) {
+				d._wizSuppressCurrency = true;
+				d.set_value("wiz_currency", dc);
+				setTimeout(() => {
+					d._wizSuppressCurrency = false;
+				}, 0);
+			}
+		});
+	};
+	d.show();
+	frappe
+		.call({ method: TPL + ".commercial_families", args: { company: frm.doc.company } })
+		.then((r) => CFG._renderFamilyCards(frm, d, (r && r.message) || []));
+};
+
+// Sincroniza al documento, por los campos/handlers NATIVOS, el contexto comercial capturado en el
+// asistente, ANTES de abrir cualquier configurador. Orden deliberado: cliente → moneda (solo si el
+// vendedor la cambió) → referencia. El cliente va PRIMERO: su selección dispara la recuperación NATIVA
+// (get_party_details) de lista de precios y moneda predeterminadas; la moneda del vendedor, si la cambió,
+// se aplica DESPUÉS para que prevalezca. Encadenado (no paralelo) para respetar la cadena nativa.
+CFG._wizApplyHeader = function (frm, d) {
+	const seq = [];
+	const cust = d.get_value("wiz_customer");
+	const curCust = frm.doc.quotation_to === "Customer" ? frm.doc.party_name || "" : "";
+	if (cust && cust !== curCust) {
+		seq.push(() =>
+			frm.set_value("quotation_to", "Customer").then(() => frm.set_value("party_name", cust))
+		);
+	}
+	// Moneda: SOLO si el vendedor la cambió EXPRESAMENTE. Así, al fijar el cliente, el default nativo del
+	// Customer (lista + moneda, vía get_party_details) no se pisa con un valor anterior del asistente; si el
+	// vendedor eligió otra moneda, prevalece (se aplica DESPUÉS del cliente). La lista de precios NO se toca
+	// desde el asistente: la recupera el mecanismo nativo al fijar el cliente.
+	const cur = d.get_value("wiz_currency");
+	if (d._wizCurrencyTouched && cur && cur !== frm.doc.currency)
+		seq.push(() => frm.set_value("currency", cur));
+	const grp = d.get_value("wiz_group");
+	if (grp && grp !== frm.doc.proposal_group)
+		seq.push(() => frm.set_value("proposal_group", grp));
+	return seq.reduce((p, fn) => p.then(fn), Promise.resolve());
+};
+
+// Despacho: reutiliza resolve_profile + CFG.dispatch (configuradores especializados + _claim_item_row).
+CFG._wizDispatch = function (frm, d, item_code, item_group) {
+	frappe
+		.call({
+			method: M + ".resolve_profile",
+			args: { item_code, item_group: item_group || "", company: frm.doc.company },
+		})
+		.then((r) => {
+			d.hide();
+			CFG.dispatch(frm, item_code, item_group || "", (r && r.message) || {});
+		});
+};
+
+// Al elegir familia: 1 producto elegible → despacha directo; varios → acota el Link nativo a esa familia.
+CFG._wizPickFamily = async function (frm, d, family) {
+	if (!family) return;
+	try {
+		const r = await frappe.call({
+			method: TPL + ".commercial_sales_item_query",
+			args: {
+				txt: "",
+				searchfield: "name",
+				start: 0,
+				page_len: 500,
+				filters: { company: frm.doc.company, item_group: family.name },
+			},
+		});
+		const items = (r && r.message) || [];
+		if (items.length === 1) {
+			await CFG._wizApplyHeader(frm, d);
+			CFG._wizDispatch(frm, d, items[0][0], family.name);
+			return;
+		}
+		// Varios: acota el control NATIVO de producto a la familia y enfoca (sin pasos intermedios extra).
+		CFG._wizFamily = family.name;
+		d.fields_dict.wiz_item.set_value("");
+		d.fields_dict.wiz_item.df.label = __("Producto de {0}", [family.label]);
+		d.fields_dict.wiz_item.refresh();
+		frappe.show_alert({
+			message: __("{0}: elige el producto.", [family.label]),
+			indicator: "blue",
+		});
+		if (d.fields_dict.wiz_item.$input) d.fields_dict.wiz_item.$input.focus();
+	} catch (e) {
+		// Conserva la excepción ORIGINAL para diagnóstico (consola) y la muestra al usuario sin ocultarla.
+		console.error("[configurador] error al abrir familia:", e);
+		const detail = (e && (e.message || e.toString())) || __("Error desconocido.");
+		frappe.msgprint({
+			title: __("No se pudo abrir la familia"),
+			message: frappe.utils.escape_html(detail),
+			indicator: "red",
+		});
+	}
+};
+
+// Estilo scoped de las tarjetas (inyectado UNA sola vez). HTML/CSS EXCLUSIVAMENTE presentación (autorizado):
+// rejilla balanceada, jerarquía, hover y compatibilidad de tema vía variables de Frappe. Sin Vue ni libs.
+CFG._injectFamStyle = function () {
+	if (document.getElementById("ep-fam-style")) return;
+	const css =
+		".ep-fam-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;margin-top:8px}" +
+		".ep-fam-card{display:flex;flex-direction:column;gap:9px;padding:14px;border-radius:10px;" +
+		"border:1px solid var(--border-color);border-top:3px solid var(--fam-accent,var(--border-color));" +
+		"background:var(--card-bg,var(--fg-color));cursor:pointer;outline:none;" +
+		"transition:transform .12s ease,box-shadow .12s ease,border-color .12s ease}" +
+		".ep-fam-card:hover,.ep-fam-card:focus{transform:translateY(-3px);" +
+		"box-shadow:var(--shadow-lg,0 8px 20px rgba(0,0,0,.14));border-color:var(--fam-accent,var(--primary))}" +
+		".ep-fam-ico{width:42px;height:42px;border-radius:9px;display:flex;align-items:center;" +
+		"justify-content:center;font-size:22px;line-height:1;background:var(--fam-chip,var(--control-bg))}" +
+		".ep-fam-name{font-weight:600;color:var(--text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+		".ep-fam-count{font-size:var(--text-sm);color:var(--text-muted)}" +
+		".ep-fam-card--sel{border-color:var(--fam-accent,var(--primary));" +
+		"box-shadow:0 0 0 2px var(--fam-accent,var(--primary)) inset}";
+	const el = document.createElement("style");
+	el.id = "ep-fam-style";
+	el.textContent = css;
+	document.head.appendChild(el);
+};
+
+// Emoji pictórico por familia: heurística GENÉRICA por término comercial (NO nombres de familia
+// hardcodeados ni estructura de ningún catálogo de cliente); fallback distinto por índice para no repetir ícono.
+CFG._famEmoji = function (name, idx) {
+	const n = (name || "").toLowerCase();
+	const map = [
+		[/hora|bolsa/, "⏱️"],
+		[/licenc|software|suscrip/, "🔑"],
+		[/consultor|asesor/, "🧠"],
+		[/soporte|ayuda|mesa|desk/, "🎧"],
+		[/equipo|c[oó]mputo|hardware|dispositivo/, "💻"],
+		[/almacen|disco|servidor|server|storage/, "🗄️"],
+		[/azure|cloud|infra|nube/, "☁️"],
+		[/correo|email|mensaj|sendgrid/, "✉️"],
+		[/comisi/, "💰"],
+		[/capacit|entrena|curso|formaci/, "🎓"],
+		[/staffing|personal|recluta/, "👥"],
+		[/administr|gesti[oó]n/, "🗂️"],
+		[/managed|operaci/, "🛠️"],
+	];
+	for (const [re, emo] of map) if (re.test(n)) return emo;
+	const fb = ["🏷️", "📦", "🧩", "📁", "🧾", "⭐", "🔷", "📊"];
+	return fb[idx % fb.length];
+};
+
+// Tarjetas de familia (presentación). Generación DINÁMICA desde `commercial_families`. La selección,
+// validación y captura siguen en los controles/lógica nativos: cada tarjeta solo invoca CFG._wizPickFamily.
+CFG._renderFamilyCards = function (frm, d, families) {
+	CFG._injectFamStyle();
+	const $w = d.fields_dict.families.$wrapper;
+	if (!families.length) {
+		$w.html(
+			`<div class="text-muted small">${__(
+				"No hay familias comerciales con productos elegibles."
+			)}</div>`
+		);
+		return;
+	}
+	const hues = [211, 145, 32, 275, 190, 340, 48, 262];
+	const cards = families
+		.map((f, i) => {
+			const h = hues[i % hues.length];
+			const accent = `hsl(${h},62%,52%)`;
+			const chip = `hsla(${h},70%,55%,.16)`;
+			const label = frappe.utils.escape_html(f.label);
+			return (
+				`<div class="ep-fam-card" data-idx="${i}" role="button" tabindex="0" title="${label}" ` +
+				`style="--fam-accent:${accent};--fam-chip:${chip}">` +
+				`<div class="ep-fam-ico">${CFG._famEmoji(f.name, i)}</div>` +
+				`<div class="ep-fam-name">${label}</div>` +
+				`<div class="ep-fam-count">${f.count} ${__("producto(s)")}</div>` +
+				`</div>`
+			);
+		})
+		.join("");
+	$w.html(`<div class="ep-fam-grid">${cards}</div>`);
+	// Delegación sobre la RAÍZ del diálogo (`d.$wrapper`), estable aunque Frappe re-renderice el wrapper
+	// del campo HTML (causa real del click que no respondía). Marca visualmente la familia seleccionada.
+	const handle = (el) => {
+		d.$wrapper.find(".ep-fam-card").removeClass("ep-fam-card--sel");
+		$(el).addClass("ep-fam-card--sel");
+		CFG._wizPickFamily(frm, d, families[$(el).data("idx")]);
+	};
+	d.$wrapper.off("click.epfam keydown.epfam");
+	d.$wrapper.on("click.epfam", ".ep-fam-card", function () {
+		handle(this);
+	});
+	d.$wrapper.on("keydown.epfam", ".ep-fam-card", function (e) {
+		if (e.key === "Enter" || e.key === " ") {
+			e.preventDefault();
+			handle(this);
+		}
+	});
 };
 
 // --- Paso 1: navegar la familia comercial y elegir el Item ------------------------------------------
@@ -199,32 +515,17 @@ CFG.capture_products = function (frm, item_group, item_code, item_name) {
 			},
 			{ fieldtype: "Data", fieldname: "part_no", label: __("No. de parte del fabricante") },
 		],
-		primary_action_label: __("Agregar y elegir otro"),
-		primary_action: async () => {
-			if (!(await CFG._add_product_line(frm, item_code, d))) return; // error → no cierra
-			CFG._suggest_template(frm, item_code);
-			d.hide();
-			frappe.show_alert({
-				message: __("«{0}» agregado. Elija otro producto o servicio.", [
-					item_name || item_code,
-				]),
-				indicator: "green",
-			});
-			CFG.open(frm); // vuelve al selector comercial (permite agregar de otras familias)
-		},
 	});
-	d.set_secondary_action_label(__("Agregar y cerrar"));
-	d.set_secondary_action(async () => {
-		if (!(await CFG._add_product_line(frm, item_code, d))) return;
+	const addFn = async () => {
+		if (!(await CFG._add_product_line(frm, item_code, d))) return false; // error → no cierra
 		CFG._suggest_template(frm, item_code);
-		d.hide();
 		frappe.show_alert({
-			message: __("«{0}» agregado a la propuesta. Revise y guarde.", [
-				item_name || item_code,
-			]),
+			message: __("«{0}» agregado a la propuesta.", [item_name || item_code]),
 			indicator: "green",
 		});
-	});
+		return true;
+	};
+	CFG._wireConfigActions(frm, d, addFn);
 	d.show();
 };
 
@@ -360,24 +661,40 @@ CFG._wire_grade_status = function (frm, d) {
 			company: frm.doc.company,
 		})
 		.then((opts) => {
-			const bad = (opts || []).filter((o) => !o.usable).map((o) => o.grade);
+			// Aviso GENÉRICO: no se enumeran nombres de categorías para no exponer en la UI grades
+			// provisionales/de prueba o de configuración interna. El bloqueo real por costo faltante ocurre
+			// en la formalización con el detalle por categoría.
+			const bad = (opts || []).filter((o) => !o.usable);
 			if (bad.length) {
 				f.set_description(
 					__(
-						"Categorías con costo incompleto/inexistente (bloquean la formalización): {0}",
-						[bad.join(", ")]
+						"Algunas categorías no tienen costo configurado y bloquearán la formalización."
 					)
 				);
 			}
 		});
 };
+// Envoltura visual común para los listados «a incorporar» de los configuradores: borde + encabezado con
+// color suave nativo. Solo presentación; no altera los datos capturados.
+CFG._capPanel = function (headerText, innerHtml) {
+	return (
+		`<div style="border:1px solid #c9d3df;border-radius:6px;overflow:hidden;margin-top:4px;">` +
+		`<div style="background:#1e3a5f;color:#fff;padding:5px 10px;font-size:11px;font-weight:600;letter-spacing:.03em;">` +
+		`✓ ${frappe.utils.escape_html(headerText)}</div>` +
+		`${innerHtml}</div>`
+	);
+};
 CFG._render_activity_list = function (d, field, list) {
+	const $w = d.fields_dict[field].$wrapper;
 	if (!list.length) {
-		d.fields_dict[field].$wrapper.html(
-			`<div class="text-muted small">${__("Sin actividades aún.")}</div>`
+		$w.html(
+			`<div class="text-muted small" style="padding:6px 2px;">${__(
+				"Sin actividades aún."
+			)}</div>`
 		);
 		return;
 	}
+	const totalH = list.reduce((s, a) => s + flt(a.estimated_hours), 0);
 	const rows = list
 		.map(
 			(a, i) =>
@@ -392,15 +709,19 @@ CFG._render_activity_list = function (d, field, list) {
 				)}</button></td></tr>`
 		)
 		.join("");
-	d.fields_dict[field].$wrapper.html(
-		`<table class="table table-bordered table-sm"><thead><tr><th>#</th><th>${__(
-			"Actividad"
-		)}</th>` +
-			`<th>${__("Categoría")}</th><th class="text-right">${__(
-				"Horas"
-			)}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+	// Panel diferenciado (recursos nativos + colores suaves): deja claro que estas filas se incorporarán.
+	$w.html(
+		CFG._capPanel(
+			`${__("Se incorporarán a la propuesta")} · ${list.length} · ${totalH} h`,
+			`<table class="table table-sm" style="margin:0;background:#f8fafd;">` +
+				`<thead><tr style="background:#eef3f9;"><th>#</th><th>${__(
+					"Actividad"
+				)}</th><th>${__("Categoría")}</th><th class="text-right">${__(
+					"Horas"
+				)}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+		)
 	);
-	d.fields_dict[field].$wrapper.find("[data-rm]").on("click", function () {
+	$w.find("[data-rm]").on("click", function () {
 		list.splice(cint($(this).attr("data-rm")), 1);
 		CFG._render_activity_list(d, field, list);
 	});
@@ -496,6 +817,8 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			},
 			{ fieldtype: "Section Break", label: __("Actividades (perfil profesional + horas)") },
 			...CFG._activity_fields(frm),
+			// Section Break → el botón y el LISTADO de actividades ocupan el ancho completo (ambas columnas).
+			{ fieldtype: "Section Break" },
 			{ fieldtype: "Button", fieldname: "add_activity", label: __("Agregar actividad") },
 			{ fieldtype: "HTML", fieldname: "activity_list" },
 			{
@@ -516,48 +839,57 @@ CFG.capture_service = function (frm, item_code, item_name) {
 				fieldname: "ext_description",
 				label: __("Descripción del insumo (opcional)"),
 			},
+			// Section Break → el botón y el LISTADO de insumos externos ocupan el ancho completo.
+			{ fieldtype: "Section Break" },
+			// Costo de REFERENCIA (solo lectura) del insumo seleccionado, idéntico al de la evaluación económica.
+			{ fieldtype: "HTML", fieldname: "ext_cost_preview" },
 			{ fieldtype: "Button", fieldname: "add_external", label: __("Agregar insumo") },
 			{ fieldtype: "HTML", fieldname: "external_list" },
 		],
-		primary_action_label: __("Agregar servicio a la propuesta"),
-		primary_action: async () => {
-			const act = CFG._collect_activity(d);
-			if (act) activities.push(act);
-			if (d.get_value("ext_item"))
-				externals.push({
-					item: d.get_value("ext_item"),
-					qty: flt(d.get_value("ext_qty")) || 1,
-					description: d.get_value("ext_description") || undefined,
-				});
-			try {
-				// Línea de servicio NATIVA (en memoria): el evento nativo `item_code` puebla nombre/UdM/
-				// factor y el precio de lista. El precio capturado (opcional) prevalece; si se omite, se
-				// conserva el de lista. El comportamiento económico lo resuelve el motor económico en `validate`.
-				const row = CFG._claim_item_row(frm, { item_code, qty: 1 });
-				await frm.script_manager.trigger("item_code", row.doctype, row.name);
-				const price = flt(d.get_value("price"));
-				if (price) await frappe.model.set_value(row.doctype, row.name, "rate", price);
-				frm.refresh_field("items");
-				CFG._add_activities(frm, item_code, activities);
-				CFG._add_externals(frm, externals);
-				CFG._autofill_cost_center(frm);
-			} catch (e) {
-				frappe.msgprint({
-					title: __("No se pudo agregar el servicio"),
-					message: (e && e.message) || __("Revise los datos e intente de nuevo."),
-					indicator: "red",
-				});
-				return;
-			}
-			CFG._write_contract_term(frm, d);
-			CFG._suggest_template(frm, item_code);
-			d.hide();
-			frappe.show_alert({
-				message: __("Servicio agregado a la propuesta. Revise y guarde."),
-				indicator: "green",
-			});
-		},
 	});
+	const addFn = async () => {
+		const act = CFG._collect_activity(d);
+		if (act) activities.push(act);
+		if (d.get_value("ext_item")) {
+			const item = d.get_value("ext_item");
+			const qty = flt(d.get_value("ext_qty")) || 1;
+			const cost = await CFG._fetchExtCost(frm, item, qty);
+			externals.push({
+				item,
+				qty,
+				description: d.get_value("ext_description") || undefined,
+				cost,
+			});
+		}
+		try {
+			// Línea de servicio NATIVA (en memoria): el evento nativo `item_code` puebla nombre/UdM/
+			// factor y el precio de lista. El precio capturado (opcional) prevalece; si se omite, se
+			// conserva el de lista. El comportamiento económico lo resuelve el motor económico en `validate`.
+			const row = CFG._claim_item_row(frm, { item_code, qty: 1 });
+			await frm.script_manager.trigger("item_code", row.doctype, row.name);
+			const price = flt(d.get_value("price"));
+			if (price) await frappe.model.set_value(row.doctype, row.name, "rate", price);
+			frm.refresh_field("items");
+			CFG._add_activities(frm, item_code, activities);
+			CFG._add_externals(frm, externals);
+			CFG._autofill_cost_center(frm);
+		} catch (e) {
+			frappe.msgprint({
+				title: __("No se pudo agregar el servicio"),
+				message: (e && e.message) || __("Revise los datos e intente de nuevo."),
+				indicator: "red",
+			});
+			return false;
+		}
+		CFG._write_contract_term(frm, d);
+		CFG._suggest_template(frm, item_code);
+		frappe.show_alert({
+			message: __("Servicio agregado a la propuesta."),
+			indicator: "green",
+		});
+		return true;
+	};
+	CFG._wireConfigActions(frm, d, addFn);
 	d.fields_dict.add_activity.$input.on("click", () => {
 		const act = CFG._collect_activity(d);
 		if (!act) {
@@ -568,18 +900,30 @@ CFG.capture_service = function (frm, item_code, item_name) {
 		CFG._render_activity_list(d, "activity_list", activities);
 		CFG._clear_activity(d);
 	});
-	d.fields_dict.add_external.$input.on("click", () => {
-		if (!d.get_value("ext_item")) return;
+	d.fields_dict.add_external.$input.on("click", async () => {
+		const item = d.get_value("ext_item");
+		if (!item) return;
+		const qty = flt(d.get_value("ext_qty")) || 1;
+		const cost = await CFG._fetchExtCost(frm, item, qty);
 		externals.push({
-			item: d.get_value("ext_item"),
-			qty: flt(d.get_value("ext_qty")) || 1,
+			item,
+			qty,
 			description: d.get_value("ext_description") || undefined,
+			cost,
 		});
 		CFG._render_external_list(d, externals);
 		d.set_value("ext_item", "");
 		d.set_value("ext_qty", 1);
 		d.set_value("ext_description", "");
+		CFG._renderExtPreview(d, null);
 	});
+	// Preview de costo en vivo (solo referencia) al elegir insumo o cambiar la cantidad.
+	const refreshExtPreview = () =>
+		CFG._fetchExtCost(frm, d.get_value("ext_item"), flt(d.get_value("ext_qty")) || 1).then(
+			(c) => CFG._renderExtPreview(d, c)
+		);
+	d.fields_dict.ext_item.df.onchange = refreshExtPreview;
+	d.fields_dict.ext_qty.df.onchange = refreshExtPreview;
 	CFG._render_activity_list(d, "activity_list", activities);
 	CFG._render_external_list(d, externals);
 	d.show();
@@ -587,33 +931,106 @@ CFG.capture_service = function (frm, item_code, item_name) {
 	CFG._wire_grade_status(frm, d);
 };
 
+// Etiqueta legible del origen del costo externo (espejo del `srclabel` del Print Format de rentabilidad).
+CFG._extSrcLabel = function (code) {
+	const map = {
+		buying_item_price: __("precio de compra"),
+		last_purchase_rate: __("última compra"),
+		valuation_rate: __("valuación"),
+		no_purchase: __("sin compra"),
+		sin_costo: __("sin costo (no encontrado)"),
+		sin_tipo_cambio: __("sin tipo de cambio"),
+		ambiguo_price_list: __("lista de compra ambigua"),
+	};
+	return map[code] || "";
+};
+// Costo externo de REFERENCIA (solo lectura): delega en el endpoint whitelisted que a su vez usa el
+// resolutor ÚNICO del motor económico. No calcula nada en el cliente (el total viene del servidor).
+CFG._fetchExtCost = function (frm, item, qty) {
+	if (!item) return Promise.resolve(null);
+	return frappe
+		.xcall("erpnext_proposals.erpnext_proposals.utils.configurator.external_cost_preview", {
+			item_code: item,
+			qty: qty || 1,
+			company: frm.doc.company,
+			transaction_date: frm.doc.transaction_date,
+		})
+		.then((r) => r || null)
+		.catch(() => null);
+};
+// Preview inline del costo del insumo seleccionado (antes de incorporarlo). Solo informativo.
+CFG._renderExtPreview = function (d, cost) {
+	const $w = d.fields_dict.ext_cost_preview.$wrapper;
+	if (!cost || !cost.currency || !d.get_value("ext_item")) {
+		$w.html("");
+		return;
+	}
+	const m = (v) => format_currency(v, cost.currency);
+	const warn = ["sin_costo", "sin_tipo_cambio", "ambiguo_price_list", "no_purchase"].includes(
+		cost.source
+	);
+	const prov = CFG._extSrcLabel(cost.source);
+	$w.html(
+		`<div style="font-size:11px;padding:6px 10px;border-radius:5px;margin:2px 0 4px;` +
+			`background:${warn ? "#fdf9ec" : "#f1f7f1"};border-left:3px solid ${
+				warn ? "#e0a800" : "#1a7a44"
+			};color:#3a4658;">` +
+			`${warn ? "⚠ " : ""}${__("Costo de referencia")}: <b>${m(cost.unit)}</b>/u · ${__(
+				"Total"
+			)} <b>${m(cost.total)}</b> · ${frappe.utils.escape_html(cost.currency)}` +
+			`${
+				prov
+					? ` <span style="color:#8592a3;">(${frappe.utils.escape_html(prov)})</span>`
+					: ""
+			}` +
+			` <span style="color:#8592a3;">— ${__(
+				"solo referencia, idéntico a la evaluación económica"
+			)}</span></div>`
+	);
+};
 CFG._render_external_list = function (d, externals) {
+	const $w = d.fields_dict.external_list.$wrapper;
 	if (!externals.length) {
-		d.fields_dict.external_list.$wrapper.html(
-			`<div class="text-muted small">${__("Sin externos aún.")}</div>`
+		$w.html(
+			`<div class="text-muted small" style="padding:6px 2px;">${__(
+				"Sin externos aún."
+			)}</div>`
 		);
 		return;
 	}
 	const rows = externals
-		.map(
-			(e, i) =>
+		.map((e, i) => {
+			const c = e.cost || {};
+			const cur = c.currency || "";
+			const unit = cur ? format_currency(c.unit, cur) : "—";
+			const total = cur ? format_currency(c.total, cur) : "—";
+			return (
 				`<tr><td>${i + 1}</td><td>${frappe.utils.escape_html(
 					e.item
 				)}</td><td class="text-right">${e.qty}</td>` +
+				`<td class="text-right">${unit}</td><td class="text-right">${total}</td>` +
+				`<td>${frappe.utils.escape_html(cur || "—")}</td>` +
 				`<td><button class="btn btn-xs btn-default" data-rmx="${i}">${__(
 					"Quitar"
 				)}</button></td></tr>`
-		)
+			);
+		})
 		.join("");
-	d.fields_dict.external_list.$wrapper.html(
-		`<table class="table table-bordered table-sm"><thead><tr><th>#</th><th>${__(
-			"Item externo"
-		)}</th>` +
-			`<th class="text-right">${__(
-				"Cant."
-			)}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+	$w.html(
+		CFG._capPanel(
+			`${__("Insumos externos a incorporar")} · ${externals.length}`,
+			`<table class="table table-sm" style="margin:0;background:#f8fafd;">` +
+				`<thead><tr style="background:#eef3f9;"><th>#</th><th>${__(
+					"Item externo"
+				)}</th><th class="text-right">${__("Cant.")}</th>` +
+				`<th class="text-right">${__(
+					"Costo unit. (ref.)"
+				)}</th><th class="text-right">${__("Total (ref.)")}</th><th>${__(
+					"Moneda"
+				)}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+		)
 	);
-	d.fields_dict.external_list.$wrapper.find("[data-rmx]").on("click", function () {
+	$w.find("[data-rmx]").on("click", function () {
 		externals.splice(cint($(this).attr("data-rmx")), 1);
 		CFG._render_external_list(d, externals);
 	});
@@ -656,68 +1073,70 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 				label: __("Composición de perfiles (horas estimadas de ejecución)"),
 			},
 			...CFG._activity_fields(frm),
+			// Section Break → el botón y el LISTADO de perfiles ocupan el ancho completo (ambas columnas).
+			{ fieldtype: "Section Break" },
 			{ fieldtype: "Button", fieldname: "add_activity", label: __("Agregar perfil") },
 			{ fieldtype: "HTML", fieldname: "activity_list" },
 		],
-		primary_action_label: __("Agregar bolsa a la propuesta"),
-		primary_action: async () => {
-			const act = CFG._collect_activity(d);
-			const hours = flt(d.get_value("commercialized_hours"));
-			const unit_rate = flt(d.get_value("rate"));
-			if (!(hours > 0) || !(unit_rate > 0)) {
-				frappe.msgprint(__("Capture horas comercializadas y tarifa."));
-				return;
-			}
-			// Punto 13: la suma de horas asignadas a los PERFILES profesionales debe ser EXACTAMENTE igual a
-			// las horas comercializadas (ni excedente ni faltante). Se valida ANTES de incorporar (incluye el
-			// perfil pendiente en los campos, sin agregarlo aún para no perderlo ni duplicarlo). Las
-			// actividades internas de soporte (PMO) NO cuentan: no se capturan en este diálogo.
-			const assigned =
-				profiles.reduce((s, p) => s + flt(p.estimated_hours), 0) +
-				(act ? flt(act.estimated_hours) : 0);
-			if (Math.abs(assigned - hours) > 0.001) {
-				const diff = assigned - hours;
-				const detalle =
-					diff > 0
-						? __("Excedente: {0} horas.", [diff])
-						: __("Faltante: {0} horas.", [-diff]);
-				frappe.msgprint({
-					title: __("Las horas de perfiles deben igualar las comercializadas"),
-					message: __(
-						"Horas comercializadas: {0} · Asignadas a perfiles: {1}. {2} Ajuste la composición de perfiles y vuelva a intentar.",
-						[hours, assigned, detalle]
-					),
-					indicator: "red",
-				});
-				return; // no cierra el diálogo ni pierde los perfiles capturados
-			}
-			if (act) profiles.push(act);
-			try {
-				// Línea de bolsa NATIVA: qty = horas comercializadas; el evento nativo `item_code` puebla
-				// nombre/UdM/factor; luego la tarifa comercial por hora prevalece sobre la de lista.
-				const row = CFG._claim_item_row(frm, { item_code, qty: hours });
-				await frm.script_manager.trigger("item_code", row.doctype, row.name);
-				await frappe.model.set_value(row.doctype, row.name, "rate", unit_rate);
-				frm.refresh_field("items");
-				CFG._add_activities(frm, item_code, profiles);
-				CFG._autofill_cost_center(frm);
-			} catch (e) {
-				frappe.msgprint({
-					title: __("No se pudo agregar la bolsa de horas"),
-					message: (e && e.message) || __("Revise los datos e intente de nuevo."),
-					indicator: "red",
-				});
-				return;
-			}
-			CFG._write_contract_term(frm, d);
-			CFG._suggest_template(frm, item_code);
-			d.hide();
-			frappe.show_alert({
-				message: __("Bolsa de horas agregada a la propuesta. Revise y guarde."),
-				indicator: "green",
-			});
-		},
 	});
+	const addFn = async () => {
+		const act = CFG._collect_activity(d);
+		const hours = flt(d.get_value("commercialized_hours"));
+		const unit_rate = flt(d.get_value("rate"));
+		if (!(hours > 0) || !(unit_rate > 0)) {
+			frappe.msgprint(__("Capture horas comercializadas y tarifa."));
+			return false;
+		}
+		// Punto 13: la suma de horas asignadas a los PERFILES profesionales debe ser EXACTAMENTE igual a
+		// las horas comercializadas (ni excedente ni faltante). Se valida ANTES de incorporar (incluye el
+		// perfil pendiente en los campos, sin agregarlo aún para no perderlo ni duplicarlo). Las
+		// actividades internas de soporte (PMO) NO cuentan: no se capturan en este diálogo.
+		const assigned =
+			profiles.reduce((s, p) => s + flt(p.estimated_hours), 0) +
+			(act ? flt(act.estimated_hours) : 0);
+		if (Math.abs(assigned - hours) > 0.001) {
+			const diff = assigned - hours;
+			const detalle =
+				diff > 0
+					? __("Excedente: {0} horas.", [diff])
+					: __("Faltante: {0} horas.", [-diff]);
+			frappe.msgprint({
+				title: __("Las horas de perfiles deben igualar las comercializadas"),
+				message: __(
+					"Horas comercializadas: {0} · Asignadas a perfiles: {1}. {2} Ajuste la composición de perfiles y vuelva a intentar.",
+					[hours, assigned, detalle]
+				),
+				indicator: "red",
+			});
+			return false; // no cierra el diálogo ni pierde los perfiles capturados
+		}
+		if (act) profiles.push(act);
+		try {
+			// Línea de bolsa NATIVA: qty = horas comercializadas; el evento nativo `item_code` puebla
+			// nombre/UdM/factor; luego la tarifa comercial por hora prevalece sobre la de lista.
+			const row = CFG._claim_item_row(frm, { item_code, qty: hours });
+			await frm.script_manager.trigger("item_code", row.doctype, row.name);
+			await frappe.model.set_value(row.doctype, row.name, "rate", unit_rate);
+			frm.refresh_field("items");
+			CFG._add_activities(frm, item_code, profiles);
+			CFG._autofill_cost_center(frm);
+		} catch (e) {
+			frappe.msgprint({
+				title: __("No se pudo agregar la bolsa de horas"),
+				message: (e && e.message) || __("Revise los datos e intente de nuevo."),
+				indicator: "red",
+			});
+			return false;
+		}
+		CFG._write_contract_term(frm, d);
+		CFG._suggest_template(frm, item_code);
+		frappe.show_alert({
+			message: __("Bolsa de horas agregada a la propuesta."),
+			indicator: "green",
+		});
+		return true;
+	};
+	CFG._wireConfigActions(frm, d, addFn);
 	d.fields_dict.add_activity.$input.on("click", () => {
 		const act = CFG._collect_activity(d);
 		if (!act) {
