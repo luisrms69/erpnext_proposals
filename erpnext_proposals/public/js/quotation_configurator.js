@@ -17,6 +17,8 @@ frappe.ui.form.on("Quotation", {
 		// Botón DIRECTO (sin submenú «Configurador»); abre el asistente visual. Para incorporaciones
 		// posteriores en una propuesta ya con cliente/items, el asistente muestra solo familias + búsqueda.
 		frm.add_custom_button(__("Agregar producto o servicio"), () => CFG.openWizard(frm));
+		// Acceso directo al configurador ÚNICO de insumos externos (equipos/materiales/servicios de compra).
+		frm.add_custom_button(__("Agregar insumos externos"), () => CFG.captureExternals(frm));
 		CFG._maybeAutoOpenWizard(frm);
 	},
 });
@@ -67,7 +69,12 @@ CFG._claim_item_row = function (frm, values) {
 // `frappe.ui.Dialog`: «Agregar» (incorpora y regresa a la cotización), «Agregar y seleccionar otro»
 // (incorpora y regresa al asistente inicial) y «Regresar» (vuelve al asistente SIN incorporar).
 // `addFn` devuelve Promise<boolean> (true si incorporó; false si validación/error — no cierra).
-CFG._wireConfigActions = function (frm, d, addFn) {
+CFG._wireConfigActions = function (frm, d, addFn, opts) {
+	// opts.reopen: a dónde volver tras «Agregar y seleccionar otro» (default: asistente comercial).
+	// opts.onReturn: a dónde volver con «Regresar» sin incorporar (default: igual que reopen).
+	opts = opts || {};
+	const reopen = opts.reopen || (() => CFG.openWizard(frm));
+	const onReturn = opts.onReturn || reopen;
 	d.set_primary_action(__("Agregar"), async () => {
 		if (await addFn()) d.hide();
 	});
@@ -75,12 +82,12 @@ CFG._wireConfigActions = function (frm, d, addFn) {
 	d.set_secondary_action(async () => {
 		if (await addFn()) {
 			d.hide();
-			CFG.openWizard(frm);
+			reopen();
 		}
 	});
 	d.add_custom_action(__("Regresar"), () => {
 		d.hide();
-		CFG.openWizard(frm);
+		onReturn();
 	});
 };
 
@@ -748,12 +755,19 @@ CFG._add_activities = function (frm, item_code, activities) {
 };
 CFG._add_externals = function (frm, externals) {
 	// Costos externos estimados (Proposal Required Items): equipos, capacitación, servicios externos u otros
-	// insumos. `uom` se resuelve por fetch_from nativo (item.stock_uom). Admite descripción comercial propia.
+	// insumos. `uom` se resuelve por fetch_from nativo (item.stock_uom) si no se captura. Admite descripción,
+	// proveedor y asociación opcional al componente vendido (`source_item_row`). `requirement_kind` se fija
+	// EXPLÍCITO a `external_input` para preservar la distinción con `sold_mirror` (el motor solo excluye el
+	// espejo); no toca el motor económico ni crea campos nuevos.
 	(externals || []).forEach((e) => {
 		frm.add_child("required_items", {
 			item: e.item,
 			qty: e.qty || 1,
+			uom: e.uom || undefined,
+			supplier: e.supplier || undefined,
 			description: e.description || undefined,
+			source_item_row: e.source_item_row || undefined,
+			requirement_kind: "external_input",
 		});
 	});
 	frm.refresh_field("required_items");
@@ -825,42 +839,18 @@ CFG.capture_service = function (frm, item_code, item_name) {
 				fieldtype: "Section Break",
 				label: __("Insumos externos (equipos, capacitación, servicios…)"),
 			},
+			// Reutiliza el configurador ÚNICO de insumos externos (modo collect): no duplica la captura.
 			{
-				fieldtype: "Link",
-				fieldname: "ext_item",
-				label: __("Insumo externo"),
-				options: "Item",
-				get_query: () => ({ filters: { is_purchase_item: 1, disabled: 0 } }),
+				fieldtype: "Button",
+				fieldname: "add_external",
+				label: __("Agregar insumos externos"),
 			},
-			{ fieldtype: "Float", fieldname: "ext_qty", label: __("Cantidad"), default: 1 },
-			{ fieldtype: "Column Break" },
-			{
-				fieldtype: "Small Text",
-				fieldname: "ext_description",
-				label: __("Descripción del insumo (opcional)"),
-			},
-			// Section Break → el botón y el LISTADO de insumos externos ocupan el ancho completo.
-			{ fieldtype: "Section Break" },
-			// Costo de REFERENCIA (solo lectura) del insumo seleccionado, idéntico al de la evaluación económica.
-			{ fieldtype: "HTML", fieldname: "ext_cost_preview" },
-			{ fieldtype: "Button", fieldname: "add_external", label: __("Agregar insumo") },
 			{ fieldtype: "HTML", fieldname: "external_list" },
 		],
 	});
 	const addFn = async () => {
 		const act = CFG._collect_activity(d);
 		if (act) activities.push(act);
-		if (d.get_value("ext_item")) {
-			const item = d.get_value("ext_item");
-			const qty = flt(d.get_value("ext_qty")) || 1;
-			const cost = await CFG._fetchExtCost(frm, item, qty);
-			externals.push({
-				item,
-				qty,
-				description: d.get_value("ext_description") || undefined,
-				cost,
-			});
-		}
 		try {
 			// Línea de servicio NATIVA (en memoria): el evento nativo `item_code` puebla nombre/UdM/
 			// factor y el precio de lista. El precio capturado (opcional) prevalece; si se omite, se
@@ -900,30 +890,14 @@ CFG.capture_service = function (frm, item_code, item_name) {
 		CFG._render_activity_list(d, "activity_list", activities);
 		CFG._clear_activity(d);
 	});
-	d.fields_dict.add_external.$input.on("click", async () => {
-		const item = d.get_value("ext_item");
-		if (!item) return;
-		const qty = flt(d.get_value("ext_qty")) || 1;
-		const cost = await CFG._fetchExtCost(frm, item, qty);
-		externals.push({
-			item,
-			qty,
-			description: d.get_value("ext_description") || undefined,
-			cost,
+	// El botón abre el configurador ÚNICO de insumos externos en modo COLLECT: acumula en `externals`
+	// (el servicio los incorpora a `required_items` al agregarse) y re-renderiza el listado del servicio.
+	d.fields_dict.add_external.$input.on("click", () => {
+		CFG.captureExternals(frm, {
+			collect: externals,
+			onChange: () => CFG._render_external_list(d, externals),
 		});
-		CFG._render_external_list(d, externals);
-		d.set_value("ext_item", "");
-		d.set_value("ext_qty", 1);
-		d.set_value("ext_description", "");
-		CFG._renderExtPreview(d, null);
 	});
-	// Preview de costo en vivo (solo referencia) al elegir insumo o cambiar la cantidad.
-	const refreshExtPreview = () =>
-		CFG._fetchExtCost(frm, d.get_value("ext_item"), flt(d.get_value("ext_qty")) || 1).then(
-			(c) => CFG._renderExtPreview(d, c)
-		);
-	d.fields_dict.ext_item.df.onchange = refreshExtPreview;
-	d.fields_dict.ext_qty.df.onchange = refreshExtPreview;
 	CFG._render_activity_list(d, "activity_list", activities);
 	CFG._render_external_list(d, externals);
 	d.show();
@@ -946,7 +920,7 @@ CFG._extSrcLabel = function (code) {
 };
 // Costo externo de REFERENCIA (solo lectura): delega en el endpoint whitelisted que a su vez usa el
 // resolutor ÚNICO del motor económico. No calcula nada en el cliente (el total viene del servidor).
-CFG._fetchExtCost = function (frm, item, qty) {
+CFG._fetchExtCost = function (frm, item, qty, uom) {
 	if (!item) return Promise.resolve(null);
 	return frappe
 		.xcall("erpnext_proposals.erpnext_proposals.utils.configurator.external_cost_preview", {
@@ -954,38 +928,65 @@ CFG._fetchExtCost = function (frm, item, qty) {
 			qty: qty || 1,
 			company: frm.doc.company,
 			transaction_date: frm.doc.transaction_date,
+			uom: uom || undefined,
 		})
 		.then((r) => r || null)
 		.catch(() => null);
 };
 // Preview inline del costo del insumo seleccionado (antes de incorporarlo). Solo informativo.
-CFG._renderExtPreview = function (d, cost) {
+CFG._renderExtPreview = function (d, cost, qty, uom) {
 	const $w = d.fields_dict.ext_cost_preview.$wrapper;
-	if (!cost || !cost.currency || !d.get_value("ext_item")) {
+	if (!cost || !d.get_value("ext_item")) {
 		$w.html("");
 		return;
 	}
-	const m = (v) => format_currency(v, cost.currency);
-	const warn = ["sin_costo", "sin_tipo_cambio", "ambiguo_price_list", "no_purchase"].includes(
-		cost.source
-	);
-	const prov = CFG._extSrcLabel(cost.source);
-	$w.html(
+	const box = (bg, border, html) =>
 		`<div style="font-size:11px;padding:6px 10px;border-radius:5px;margin:2px 0 4px;` +
-			`background:${warn ? "#fdf9ec" : "#f1f7f1"};border-left:3px solid ${
-				warn ? "#e0a800" : "#1a7a44"
-			};color:#3a4658;">` +
-			`${warn ? "⚠ " : ""}${__("Costo de referencia")}: <b>${m(cost.unit)}</b>/u · ${__(
-				"Total"
-			)} <b>${m(cost.total)}</b> · ${frappe.utils.escape_html(cost.currency)}` +
-			`${
-				prov
-					? ` <span style="color:#8592a3;">(${frappe.utils.escape_html(prov)})</span>`
-					: ""
-			}` +
-			` <span style="color:#8592a3;">— ${__(
-				"solo referencia, idéntico a la evaluación económica"
-			)}</span></div>`
+		`background:${bg};border-left:3px solid ${border};color:#3a4658;">${html}</div>`;
+	// Sin costo disponible → cero en la evaluación económica (mensaje literal acordado).
+	if (!cost.currency || ["no_purchase", "sin_costo"].includes(cost.source)) {
+		$w.html(
+			box(
+				"#fdf9ec",
+				"#e0a800",
+				`⚠ ${__(
+					"Costo de adquisición no determinado. Actualmente se considera cero en la evaluación económica."
+				)}`
+			)
+		);
+		return;
+	}
+	// Costo no resoluble (FX/lista ambigua) → advertir sin afirmar un valor confiable.
+	if (["sin_tipo_cambio", "ambiguo_price_list"].includes(cost.source)) {
+		$w.html(
+			box(
+				"#fdf9ec",
+				"#e0a800",
+				`⚠ ${__("Costo no determinado")} (${frappe.utils.escape_html(
+					CFG._extSrcLabel(cost.source)
+				)}) — ${__("revíselo antes de confiar en el margen.")}`
+			)
+		);
+		return;
+	}
+	// Costo determinado: origen · UdM · cantidad · unitario · total · moneda. SÍ se incorpora.
+	const origenMap = {
+		buying_item_price: __("precio de compra"),
+		last_purchase_rate: __("última compra"),
+		valuation_rate: __("valuación"),
+	};
+	const origen = origenMap[cost.source] || __("costo");
+	const m = (v) => format_currency(v, cost.currency);
+	const u = uom ? "/" + frappe.utils.escape_html(uom) : "";
+	$w.html(
+		box(
+			"#f1f7f1",
+			"#1a7a44",
+			`${__("Origen")}: <b>${frappe.utils.escape_html(origen)}</b> · ${m(cost.unit)}${u} × ${
+				qty || 1
+			} = <b>${m(cost.total)}</b> ${frappe.utils.escape_html(cost.currency)}. ` +
+				`${__("Se incorpora a la evaluación económica.")}`
+		)
 	);
 };
 CFG._render_external_list = function (d, externals) {
@@ -1007,7 +1008,8 @@ CFG._render_external_list = function (d, externals) {
 			return (
 				`<tr><td>${i + 1}</td><td>${frappe.utils.escape_html(
 					e.item
-				)}</td><td class="text-right">${e.qty}</td>` +
+				)}</td><td>${frappe.utils.escape_html(e.supplier || "—")}</td>` +
+				`<td class="text-right">${e.qty}</td>` +
 				`<td class="text-right">${unit}</td><td class="text-right">${total}</td>` +
 				`<td>${frappe.utils.escape_html(cur || "—")}</td>` +
 				`<td><button class="btn btn-xs btn-default" data-rmx="${i}">${__(
@@ -1022,7 +1024,7 @@ CFG._render_external_list = function (d, externals) {
 			`<table class="table table-sm" style="margin:0;background:#f8fafd;">` +
 				`<thead><tr style="background:#eef3f9;"><th>#</th><th>${__(
 					"Item externo"
-				)}</th><th class="text-right">${__("Cant.")}</th>` +
+				)}</th><th>${__("Proveedor")}</th><th class="text-right">${__("Cant.")}</th>` +
 				`<th class="text-right">${__(
 					"Costo unit. (ref.)"
 				)}</th><th class="text-right">${__("Total (ref.)")}</th><th>${__(
@@ -1034,6 +1036,317 @@ CFG._render_external_list = function (d, externals) {
 		externals.splice(cint($(this).attr("data-rmx")), 1);
 		CFG._render_external_list(d, externals);
 	});
+};
+
+// --- Configurador ÚNICO de INSUMOS EXTERNOS ---------------------------------------------------------
+// Reutilizable desde la cotización (modo COMMIT: escribe a `required_items`) y desde Servicios
+// profesionales (modo COLLECT: acumula en `opts.collect`; el flujo del servicio lo incorpora al agregar
+// el servicio). Reutiliza _capPanel/_wireConfigActions/_add_externals/_fetchExtCost/external_cost_preview
+// — NO duplica el mecanismo de captura. No toca el motor económico ni crea campos/DocTypes.
+CFG.captureExternals = function (frm, opts) {
+	opts = opts || {};
+	const collectMode = Array.isArray(opts.collect);
+	const externals = collectMode ? opts.collect : [];
+	// Detección de DUPLICIDAD de costo (reutiliza los registros existentes de items vendidos y required_items):
+	// un producto que ya es línea vendida —o su espejo `sold_mirror`— YA tiene su costo de compra incorporado
+	// automáticamente a la evaluación económica; agregarlo como insumo externo lo contaría dos veces.
+	const isAlreadyCosted = (item) =>
+		(frm.doc.items || []).some((r) => r.item_code === item) ||
+		(frm.doc.required_items || []).some(
+			(r) => r.item === item && r.requirement_kind === "sold_mirror"
+		);
+	const confirmIfDuplicate = (item) =>
+		new Promise((resolve) => {
+			if (!isAlreadyCosted(item)) {
+				resolve(true);
+				return;
+			}
+			frappe.confirm(
+				__(
+					"«{0}» ya está incluido como artículo vendido; su costo de compra ya se incorpora automáticamente a la evaluación económica. Agregarlo como insumo externo podría contar ese costo <b>dos veces</b>.<br><br>¿Confirmas que es una <b>cantidad adicional</b> realmente requerida?",
+					[item]
+				),
+				() => resolve(true), // confirmó: cantidad adicional legítima
+				() => resolve(false) // canceló: evita la incorporación accidental
+			);
+		});
+
+	const fields = [
+		{ fieldtype: "Section Break", label: __("Insumo externo") },
+		{
+			fieldtype: "Link",
+			fieldname: "ext_item",
+			label: __("Producto (comprable)"),
+			options: "Item",
+			get_query: () => ({ filters: { is_purchase_item: 1, disabled: 0 } }),
+			description: __("Busca un producto existente o usa «Crear producto nuevo»."),
+		},
+		{
+			fieldtype: "Button",
+			fieldname: "ext_new_priced",
+			label: __("Crear producto con precio"),
+		},
+		{
+			fieldtype: "Button",
+			fieldname: "ext_new_noprice",
+			label: __("Crear producto sin precio"),
+		},
+		{ fieldtype: "Column Break" },
+		{
+			fieldtype: "Link",
+			fieldname: "ext_supplier",
+			label: __("Proveedor (opcional)"),
+			options: "Supplier",
+		},
+		{ fieldtype: "Float", fieldname: "ext_qty", label: __("Cantidad"), default: 1 },
+		{
+			fieldtype: "Link",
+			fieldname: "ext_uom",
+			label: __("Unidad de medida (opcional)"),
+			options: "UOM",
+			description: __("Si se omite, toma la UdM de almacén del producto."),
+		},
+		{
+			fieldtype: "Small Text",
+			fieldname: "ext_description",
+			label: __("Descripción (opcional)"),
+		},
+	];
+	fields.push(
+		{ fieldtype: "Section Break" },
+		{ fieldtype: "HTML", fieldname: "ext_cost_preview" },
+		// Acceso al mecanismo NATIVO de alta de Item Price (compra) para el producto seleccionado: registra el
+		// precio donde debe vivir (Item Price), sin capturar costo libre en la propuesta.
+		{
+			fieldtype: "Button",
+			fieldname: "ext_register_price",
+			label: __("Registrar precio de compra"),
+		},
+		{ fieldtype: "Button", fieldname: "add_external", label: __("Agregar a la lista") },
+		{ fieldtype: "HTML", fieldname: "external_list" }
+	);
+
+	const d = new frappe.ui.Dialog({
+		title: __("Agregar insumos externos"),
+		size: "large",
+		fields,
+	});
+
+	const refreshExtPreview = () => {
+		const qty = flt(d.get_value("ext_qty")) || 1;
+		const uom = d.get_value("ext_uom");
+		return CFG._fetchExtCost(frm, d.get_value("ext_item"), qty, uom).then((c) =>
+			CFG._renderExtPreview(d, c, qty, uom)
+		);
+	};
+
+	const pushPending = async () => {
+		const item = d.get_value("ext_item");
+		if (!item) return false;
+		if (!(await confirmIfDuplicate(item))) return false; // posible duplicidad no confirmada
+		const qty = flt(d.get_value("ext_qty")) || 1;
+		const uom = d.get_value("ext_uom") || undefined;
+		const cost = await CFG._fetchExtCost(frm, item, qty, uom);
+		externals.push({
+			item,
+			qty,
+			uom,
+			supplier: d.get_value("ext_supplier") || undefined,
+			// Si no se capturó descripción específica, respaldo con la del Item (solo en este insumo).
+			description: d.get_value("ext_description") || lastItemDesc || undefined,
+			cost,
+		});
+		return true;
+	};
+	const clearInputs = () => {
+		["ext_item", "ext_supplier", "ext_uom", "ext_description"].forEach((f) =>
+			d.set_value(f, "")
+		);
+		d.set_value("ext_qty", 1);
+		lastItemDesc = "";
+		CFG._renderExtPreview(d, null);
+	};
+
+	// Al elegir el producto: precargar su UdM estándar y su descripción (valores NATIVOS del Item), ambos
+	// EDITABLES para esta propuesta. La descripción editada se guarda SOLO en el insumo (nunca en el maestro
+	// Item). Si el vendedor la deja vacía, se usa la del Item como respaldo (ver pushPending).
+	let lastItemDesc = "";
+	const onItemChange = async () => {
+		const item = d.get_value("ext_item");
+		lastItemDesc = "";
+		if (item) {
+			const r = await frappe.db.get_value("Item", item, ["stock_uom", "description"]);
+			const v = (r && r.message) || {};
+			if (v.stock_uom) d.set_value("ext_uom", v.stock_uom);
+			// Item.description es HTML (Text Editor); se limpia a texto plano para el Small Text del insumo.
+			const desc = (v.description || "")
+				.replace(/<[^>]*>/g, " ")
+				.replace(/\s+/g, " ")
+				.trim();
+			lastItemDesc = desc;
+			if (desc) d.set_value("ext_description", desc);
+		}
+		refreshExtPreview();
+	};
+
+	// Mecanismo NATIVO de alta de Item Price (compra) encadenado (Opción B). El precio vive SOLO en Item
+	// Price; al guardar (o al omitir) se regresa al configurador y el resolutor existente actualiza el aviso.
+	// No captura costo libre en la propuesta ni actualiza precios automáticamente (lo guarda el vendedor).
+	const openItemPriceEntry = async (item, uom, supplier) => {
+		if (!item) {
+			frappe.msgprint(__("Selecciona o crea un producto primero."));
+			return;
+		}
+		// Lista de compra PREDETERMINADA (Buying Settings) recuperada dinámicamente (no se codifica); el
+		// vendedor no la elige. Si no hubiera default válido, se deja el selector visible (restringido a compra).
+		let defaultPL = null;
+		try {
+			defaultPL = await frappe.db.get_single_value("Buying Settings", "buying_price_list");
+		} catch (e) {
+			defaultPL = null;
+		}
+		frappe.model.with_doctype("Item Price", () => {
+			const p = frappe.model.get_new_doc("Item Price");
+			p.item_code = item;
+			p.buying = 1;
+			if (uom) p.uom = uom;
+			if (supplier) p.supplier = supplier;
+			if (defaultPL) p.price_list = defaultPL;
+			frappe.ui.form
+				.make_quick_entry(
+					"Item Price",
+					() => {
+						refreshExtPreview(); // el resolutor recupera el precio recién registrado
+						frappe.show_alert({
+							message: __("Precio de compra registrado."),
+							indicator: "green",
+						});
+					},
+					null,
+					p,
+					true
+				)
+				.then((qe) => {
+					if (!qe) return;
+					if (qe.fields_dict && qe.fields_dict.price_list) {
+						if (defaultPL) {
+							// Hay lista predeterminada → se oculta el selector (ya precargada).
+							qe.set_df_property("price_list", "hidden", 1);
+						} else {
+							// Sin default → mantener visible, restringido a listas de compra, e informar.
+							qe.fields_dict.price_list.df.get_query = () => ({
+								filters: { buying: 1, enabled: 1 },
+							});
+							frappe.show_alert({
+								message: __("Sin lista de compra predeterminada: selecciona una."),
+								indicator: "orange",
+							});
+						}
+					}
+					// «Cancelar»: regresar al configurador sin registrar el precio.
+					if (qe.add_custom_action)
+						qe.add_custom_action(__("Cancelar"), () => qe.hide());
+				});
+		});
+	};
+
+	d.fields_dict.add_external.$input.on("click", async () => {
+		if (!d.get_value("ext_item")) {
+			frappe.msgprint(__("Selecciona o crea un producto."));
+			return;
+		}
+		if (!(await pushPending())) return; // duplicidad no confirmada → no incorpora
+		CFG._render_external_list(d, externals);
+		if (collectMode && opts.onChange) opts.onChange();
+		clearInputs();
+	});
+
+	// Alta de producto con Quick Entry NATIVO de Item (respeta permisos/validaciones nativas). Dos acciones
+	// (punto 3): `withPrice` encadena el alta nativa de Item Price; si no, regresa directo al configurador.
+	// Defaults sobre el nuevo doc: NO inventariable, comprable, no de venta. `force=true` muestra el diálogo
+	// rápido aunque Item no tenga `quick_entry=1`.
+	const createItem = (withPrice) => {
+		frappe.model.with_doctype("Item", () => {
+			const newItem = frappe.model.get_new_doc("Item");
+			newItem.is_stock_item = 0;
+			newItem.is_purchase_item = 1;
+			newItem.is_sales_item = 0;
+			frappe.ui.form
+				.make_quick_entry(
+					"Item",
+					(doc) => {
+						d.set_value("ext_item", doc.name);
+						onItemChange(); // precarga UdM + descripción del nuevo Item
+						frappe.show_alert({
+							message: __("Producto «{0}» creado.", [doc.item_name || doc.name]),
+							indicator: "green",
+						});
+						if (withPrice) {
+							openItemPriceEntry(
+								doc.name,
+								doc.stock_uom,
+								d.get_value("ext_supplier")
+							);
+						}
+					},
+					null,
+					newItem,
+					true
+				)
+				.then((qe) => {
+					// Ocultar SOLO en este contexto conceptos innecesarios para el vendedor (sus valores quedan
+					// fijados por los defaults del nuevo doc). NO usa Property Setters globales.
+					["is_stock_item", "is_fixed_asset", "asset_category"].forEach((f) => {
+						if (qe && qe.fields_dict && qe.fields_dict[f])
+							qe.set_df_property(f, "hidden", 1);
+					});
+				});
+		});
+	};
+	d.fields_dict.ext_new_priced.$input.on("click", () => createItem(true));
+	d.fields_dict.ext_new_noprice.$input.on("click", () => createItem(false));
+
+	d.fields_dict.ext_register_price.$input.on("click", () =>
+		openItemPriceEntry(
+			d.get_value("ext_item"),
+			d.get_value("ext_uom"),
+			d.get_value("ext_supplier")
+		)
+	);
+
+	d.fields_dict.ext_item.df.onchange = onItemChange;
+	d.fields_dict.ext_qty.df.onchange = refreshExtPreview;
+	d.fields_dict.ext_uom.df.onchange = refreshExtPreview;
+
+	const addFn = async () => {
+		if (d.get_value("ext_item")) await pushPending();
+		if (!externals.length) {
+			frappe.msgprint(__("Agrega al menos un insumo externo."));
+			return false;
+		}
+		if (collectMode) {
+			if (opts.onChange) opts.onChange();
+			return true; // el flujo del servicio incorpora a required_items al agregar el servicio
+		}
+		CFG._add_externals(frm, externals);
+		CFG._autofill_cost_center(frm);
+		frappe.show_alert({
+			message: __("{0} insumo(s) externo(s) agregado(s) a la propuesta.", [
+				externals.length,
+			]),
+			indicator: "green",
+		});
+		return true;
+	};
+
+	// «Agregar y seleccionar otro» reabre ESTE configurador; «Regresar» cierra sin incorporar (vuelve al
+	// origen: la cotización o el diálogo de servicio que está debajo).
+	CFG._wireConfigActions(frm, d, addFn, {
+		reopen: () => CFG.captureExternals(frm, opts),
+		onReturn: () => {},
+	});
+	CFG._render_external_list(d, externals);
+	d.show();
 };
 
 // --- Configurador de BOLSA DE HORAS -----------------------------------------------------------------
