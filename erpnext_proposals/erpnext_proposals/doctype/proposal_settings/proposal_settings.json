@@ -8,6 +8,7 @@
   "company",
   "commercial_section",
   "commercial_root_item_group",
+  "external_classification_root_item_group",
   "autoload_section",
   "required_item_rules",
   "operative_assignee_section",
@@ -57,6 +58,13 @@
    "fieldname": "commercial_root_item_group",
    "fieldtype": "Link",
    "label": "Item Group raíz del catálogo",
+   "options": "Item Group"
+  },
+  {
+   "description": "Item Group raíz desde el que el selector gráfico de insumos externos inicia la navegación. Acota la jerarquía ofrecida al vendedor (reduce ruido). Vacío = se navega desde «All Item Groups».",
+   "fieldname": "external_classification_root_item_group",
+   "fieldtype": "Link",
+   "label": "Raíz de clasificación de insumos externos",
    "options": "Item Group"
   },
   {

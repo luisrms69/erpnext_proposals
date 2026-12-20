@@ -1726,14 +1726,26 @@ def _materialize_item_costs(doc, force: bool = False) -> None:
 	# ``*_exchange_rate``). Un costo congelado nunca queda como un ``180`` sin contexto. Estados irresolubles
 	# (``sin_tipo_cambio``/``ambiguo_price_list``) se persisten como source (rate 0) para que el gate de
 	# snapshot los bloquee al formalizar; nunca se degradan silenciosamente a un 0 que parezca ``sin_costo``.
+	# Estados de costo "NO determinado": SOLO mientras la propuesta es EDITABLE (docstatus=0 Y workflow_state
+	# "Borrador" — misma frontera de editabilidad del resto del módulo) se RE-RESUELVEN en cada guardado (no se
+	# congelan como finales). Secuencia real: al incorporar un insumo cuyo Item Price aún no existía, la fila
+	# quedaba pegada `sin_costo`/0; registrado el precio después, el siguiente guardado EN BORRADOR la actualiza.
+	# Fuera de Borrador (En Revisión/Aprobada/Enviada al Cliente, aunque sigan en docstatus=0) NO se re-resuelve:
+	# la economía ya revisada/aprobada es INMUTABLE. Un costo YA determinado (precio de compra/última compra/
+	# valuación) PERMANECE siempre (idempotente, «un costo, un origen»). `docstatus=1` congela y el gate de
+	# formalización bloquea costos no determinados.
+	not_determined = {"", "sin_costo", "no_purchase", "sin_tipo_cambio", "ambiguo_price_list"}
+	editable = doc.docstatus == 0 and doc.get("workflow_state") == "Borrador"
 	for row in doc.get("items") or []:
-		if not force and row.get("proposal_frozen_cost_source"):
-			continue  # ya materializada
+		src = row.get("proposal_frozen_cost_source")
+		if not force and src and not (editable and src in not_determined):
+			continue  # ya materializada con costo determinado (o doc no editable)
 		ec = resolve_external_cost(row.item_code, row.get("uom"), txn, company)
 		_apply_external_cost(row, ec, "proposal_frozen_cost")
 	for row in doc.get("required_items") or []:
-		if not force and row.get("frozen_cost_source"):
-			continue  # ya materializada
+		src = row.get("frozen_cost_source")
+		if not force and src and not (editable and src in not_determined):
+			continue  # ya materializada con costo determinado (o doc no editable)
 		ec = resolve_external_cost(row.item, row.get("uom"), txn, company)
 		_apply_external_cost(row, ec, "frozen_cost")
 

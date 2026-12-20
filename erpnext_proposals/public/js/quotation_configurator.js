@@ -287,7 +287,21 @@ CFG._injectFamStyle = function () {
 		".ep-fam-name{font-weight:600;color:var(--text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
 		".ep-fam-count{font-size:var(--text-sm);color:var(--text-muted)}" +
 		".ep-fam-card--sel{border-color:var(--fam-accent,var(--primary));" +
-		"box-shadow:0 0 0 2px var(--fam-accent,var(--primary)) inset}";
+		"box-shadow:0 0 0 2px var(--fam-accent,var(--primary)) inset}" +
+		// Variante HORIZONTAL compacta (acciones secundarias: alta de producto). Dos tarjetas repartidas a lo
+		// ancho, icono a la izquierda y texto a la derecha; menos alto que las tarjetas de familia.
+		".ep-act-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:2px 0 2px}" +
+		".ep-act-card{display:flex;align-items:center;gap:10px;padding:8px 11px;border-radius:9px;" +
+		"border:1px solid var(--border-color);border-left:3px solid var(--fam-accent,var(--border-color));" +
+		"background:var(--card-bg,var(--fg-color));cursor:pointer;outline:none;" +
+		"transition:transform .1s ease,box-shadow .1s ease,border-color .1s ease}" +
+		".ep-act-card:hover,.ep-act-card:focus{transform:translateY(-1px);" +
+		"box-shadow:var(--shadow-sm,0 4px 10px rgba(0,0,0,.1));border-color:var(--fam-accent,var(--primary))}" +
+		".ep-act-ico{flex:0 0 auto;width:30px;height:30px;border-radius:7px;display:flex;align-items:center;" +
+		"justify-content:center;font-size:16px;line-height:1;background:var(--fam-chip,var(--control-bg))}" +
+		".ep-act-txt{display:flex;flex-direction:column;min-width:0}" +
+		".ep-act-name{font-weight:600;font-size:var(--text-sm);color:var(--text-color);line-height:1.15}" +
+		".ep-act-desc{font-size:11px;color:var(--text-muted);line-height:1.2}";
 	const el = document.createElement("style");
 	el.id = "ep-fam-style";
 	el.textContent = css;
@@ -366,6 +380,141 @@ CFG._renderFamilyCards = function (frm, d, families) {
 			handle(this);
 		}
 	});
+};
+
+// --- Selector gráfico de Item Group (navegación de la jerarquía NATIVA) -----------------------------
+// Reutiliza tarjetas/estilos del selector de familias. Navega hijos por nivel (breadcrumb + regresar),
+// muestra «Recomendados» (Tag nativa) en la raíz y permite seleccionar SOLO grupos finales (is_group=0).
+// `onPick(itemGroupName)` recibe el grupo final elegido. Sin librerías nuevas; respeta permisos (server).
+CFG.pickItemGroup = function (frm, onPick) {
+	CFG._injectFamStyle();
+	const esc = frappe.utils.escape_html;
+	const CFGQ = "erpnext_proposals.erpnext_proposals.utils.configurator";
+	const d = new frappe.ui.Dialog({
+		title: __("Clasificar producto: elegir grupo"),
+		size: "large",
+		fields: [
+			{ fieldtype: "HTML", fieldname: "crumbs" },
+			{ fieldtype: "HTML", fieldname: "groups" },
+		],
+	});
+	const path = []; // nombres navegados; path[0] = raíz
+	const hues = [211, 145, 32, 275, 190, 340, 48, 262];
+	const card = (name, hint, isGroup, count, kind, i) => {
+		const h = hues[i % hues.length];
+		const sub = hint ? esc(hint) : isGroup ? __("Familia") : `${count} ${__("ítem(s)")}`;
+		return (
+			`<div class="ep-fam-card" data-name="${esc(name)}" data-group="${isGroup ? 1 : 0}" ` +
+			`role="button" tabindex="0" title="${esc(name)}" ` +
+			`style="--fam-accent:hsl(${h},62%,52%);--fam-chip:hsla(${h},70%,55%,.16)">` +
+			`<div class="ep-fam-ico">${kind === "rec" ? "⭐" : CFG._famEmoji(name, i)}</div>` +
+			`<div class="ep-fam-name">${esc(name)}</div>` +
+			`<div class="ep-fam-count">${esc(sub)}</div></div>`
+		);
+	};
+	const renderCrumbs = () => {
+		const crumbs = path
+			.map(
+				(n, i) =>
+					`<a href="#" data-lvl="${i}" style="color:#1e3a5f;text-decoration:none;">${esc(
+						n
+					)}</a>`
+			)
+			.join(' <span style="color:#8592a3;">›</span> ');
+		const back =
+			path.length > 1
+				? ` &nbsp; <a href="#" data-back="1" style="color:#1e3a5f;">↩ ${__(
+						"Regresar"
+				  )}</a>`
+				: "";
+		d.fields_dict.crumbs.$wrapper.html(
+			`<div style="font-size:12px;margin:2px 0 6px;">${crumbs}${back}</div>`
+		);
+	};
+	const load = (parent) => {
+		frappe
+			.call({
+				method: CFGQ + ".item_group_children",
+				args: { parent: parent || undefined, company: frm.doc.company },
+			})
+			.then((r) => {
+				const data = (r && r.message) || {
+					children: [],
+					root: "All Item Groups",
+					is_root: true,
+				};
+				if (!path.length) path.push(data.root);
+				renderCrumbs();
+				const render = (rec) => {
+					let i = 0;
+					let html = "";
+					if (data.is_root && rec && rec.length) {
+						const recs = rec
+							.map((g) => card(g.name, g.hint, false, 0, "rec", i++))
+							.join("");
+						html +=
+							`<div style="font-weight:600;color:#1e3a5f;margin:4px 0;">⭐ ${__(
+								"Recomendados"
+							)}</div>` +
+							`<div class="ep-fam-grid">${recs}</div>` +
+							`<div style="font-weight:600;color:#1e3a5f;margin:14px 0 4px;">${__(
+								"Todas las familias"
+							)}</div>`;
+					}
+					const cards = (data.children || [])
+						.map((c) => card(c.name, c.hint, c.is_group, c.count, "child", i++))
+						.join("");
+					html += `<div class="ep-fam-grid">${
+						cards || `<div class="text-muted small">${__("Sin subgrupos.")}</div>`
+					}</div>`;
+					d.fields_dict.groups.$wrapper.html(html);
+				};
+				if (data.is_root) {
+					frappe
+						.call({
+							method: CFGQ + ".recommended_item_groups",
+							args: { company: frm.doc.company },
+						})
+						.then((rr) => render((rr && rr.message) || []));
+				} else {
+					render([]);
+				}
+			});
+	};
+	const handle = (el) => {
+		const name = $(el).data("name");
+		if (String($(el).data("group")) === "1") {
+			path.push(name);
+			load(name);
+		} else {
+			d.hide();
+			onPick(name);
+		}
+	};
+	d.$wrapper.off("click.epig keydown.epig");
+	d.$wrapper.on("click.epig", ".ep-fam-card", function () {
+		handle(this);
+	});
+	d.$wrapper.on("keydown.epig", ".ep-fam-card", function (e) {
+		if (e.key === "Enter" || e.key === " ") {
+			e.preventDefault();
+			handle(this);
+		}
+	});
+	d.$wrapper.on("click.epig", "[data-lvl]", function (e) {
+		e.preventDefault();
+		path.splice(cint($(this).data("lvl")) + 1);
+		load(path[path.length - 1]);
+	});
+	d.$wrapper.on("click.epig", "[data-back]", function (e) {
+		e.preventDefault();
+		if (path.length > 1) {
+			path.pop();
+			load(path[path.length - 1]);
+		}
+	});
+	load();
+	d.show();
 };
 
 // --- Paso 1: navegar la familia comercial y elegir el Item ------------------------------------------
@@ -908,9 +1057,9 @@ CFG.capture_service = function (frm, item_code, item_name) {
 // Etiqueta legible del origen del costo externo (espejo del `srclabel` del Print Format de rentabilidad).
 CFG._extSrcLabel = function (code) {
 	const map = {
-		buying_item_price: __("precio de compra"),
-		last_purchase_rate: __("última compra"),
-		valuation_rate: __("valuación"),
+		buying_item_price: __("Lista de precios de compra (Item Price)"),
+		last_purchase_rate: __("Último precio de compra"),
+		valuation_rate: __("Costo de valuación"),
 		no_purchase: __("sin compra"),
 		sin_costo: __("sin costo (no encontrado)"),
 		sin_tipo_cambio: __("sin tipo de cambio"),
@@ -970,12 +1119,13 @@ CFG._renderExtPreview = function (d, cost, qty, uom) {
 		return;
 	}
 	// Costo determinado: origen · UdM · cantidad · unitario · total · moneda. SÍ se incorpora.
+	// Etiquetas INEQUÍVOCAS según la fuente real resuelta por el motor (no «precio de compra» a secas).
 	const origenMap = {
-		buying_item_price: __("precio de compra"),
-		last_purchase_rate: __("última compra"),
-		valuation_rate: __("valuación"),
+		buying_item_price: __("Lista de precios de compra (Item Price)"),
+		last_purchase_rate: __("Último precio de compra"),
+		valuation_rate: __("Costo de valuación"),
 	};
-	const origen = origenMap[cost.source] || __("costo");
+	const origen = origenMap[cost.source] || __("Costo no determinado");
 	const m = (v) => format_currency(v, cost.currency);
 	const u = uom ? "/" + frappe.utils.escape_html(uom) : "";
 	$w.html(
@@ -1038,6 +1188,56 @@ CFG._render_external_list = function (d, externals) {
 	});
 };
 
+// Tarjetas de ACCIÓN de alta (presentación, secundaria). Tarjetas HORIZONTALES compactas repartidas a lo
+// ancho, reutilizando los tokens de estilo del asistente (`ep-act-*` en `_injectFamStyle`). Solo invocan la
+// lógica existente `createItem(withPrice)`; no duplican captura ni tocan los Quick Entry nativos. Se colocan
+// DEBAJO del selector de producto existente (alta = opción complementaria, no la operación principal).
+CFG._renderExtCreateActions = function (d, onPick) {
+	CFG._injectFamStyle();
+	const $w = d.fields_dict.ext_actions.$wrapper;
+	const cards = [
+		{
+			key: "priced",
+			hue: 145,
+			ico: "💲",
+			name: __("Con precio"),
+			desc: __("Registra su costo ahora"),
+		},
+		{ key: "noprice", hue: 211, ico: "📦", name: __("Sin precio"), desc: __("Costo después") },
+	];
+	const html = cards
+		.map((c) => {
+			const accent = `hsl(${c.hue},62%,52%)`;
+			const chip = `hsla(${c.hue},70%,55%,.16)`;
+			return (
+				`<div class="ep-act-card" data-act="${
+					c.key
+				}" role="button" tabindex="0" title="${frappe.utils.escape_html(
+					c.name
+				)}" style="--fam-accent:${accent};--fam-chip:${chip}">` +
+				`<div class="ep-act-ico">${c.ico}</div>` +
+				`<div class="ep-act-txt"><span class="ep-act-name">${frappe.utils.escape_html(
+					c.name
+				)}</span><span class="ep-act-desc">${frappe.utils.escape_html(
+					c.desc
+				)}</span></div></div>`
+			);
+		})
+		.join("");
+	$w.html(`<div class="ep-act-grid">${html}</div>`);
+	const trigger = (key) => onPick(key === "priced");
+	$w.off("click.epext keydown.epext");
+	$w.on("click.epext", ".ep-act-card", function () {
+		trigger($(this).attr("data-act"));
+	});
+	$w.on("keydown.epext", ".ep-act-card", function (e) {
+		if (e.key === "Enter" || e.key === " ") {
+			e.preventDefault();
+			trigger($(this).attr("data-act"));
+		}
+	});
+};
+
 // --- Configurador ÚNICO de INSUMOS EXTERNOS ---------------------------------------------------------
 // Reutilizable desde la cotización (modo COMMIT: escribe a `required_items`) y desde Servicios
 // profesionales (modo COLLECT: acumula en `opts.collect`; el flujo del servicio lo incorpora al agregar
@@ -1072,32 +1272,23 @@ CFG.captureExternals = function (frm, opts) {
 		});
 
 	const fields = [
-		{ fieldtype: "Section Break", label: __("Insumo externo") },
+		// Operación PRINCIPAL: seleccionar un producto existente + datos del insumo (dos columnas, ancho útil).
+		{ fieldtype: "Section Break", label: __("Producto existente") },
 		{
 			fieldtype: "Link",
 			fieldname: "ext_item",
 			label: __("Producto (comprable)"),
 			options: "Item",
 			get_query: () => ({ filters: { is_purchase_item: 1, disabled: 0 } }),
-			description: __("Busca un producto existente o usa «Crear producto nuevo»."),
+			description: __("Busca un producto ya existente; o créalo abajo si no existe."),
 		},
-		{
-			fieldtype: "Button",
-			fieldname: "ext_new_priced",
-			label: __("Crear producto con precio"),
-		},
-		{
-			fieldtype: "Button",
-			fieldname: "ext_new_noprice",
-			label: __("Crear producto sin precio"),
-		},
-		{ fieldtype: "Column Break" },
 		{
 			fieldtype: "Link",
 			fieldname: "ext_supplier",
 			label: __("Proveedor (opcional)"),
 			options: "Supplier",
 		},
+		{ fieldtype: "Column Break" },
 		{ fieldtype: "Float", fieldname: "ext_qty", label: __("Cantidad"), default: 1 },
 		{
 			fieldtype: "Link",
@@ -1106,25 +1297,26 @@ CFG.captureExternals = function (frm, opts) {
 			options: "UOM",
 			description: __("Si se omite, toma la UdM de almacén del producto."),
 		},
+		// Descripción a ancho completo, JUNTO con los demás datos de captura del producto existente.
+		{ fieldtype: "Section Break" },
 		{
 			fieldtype: "Small Text",
 			fieldname: "ext_description",
-			label: __("Descripción (opcional)"),
+			label: __("Descripción para esta propuesta"),
+			description: __(
+				"Se precarga la descripción general del producto; adáptala solo para esta propuesta (no modifica el maestro)."
+			),
 		},
-	];
-	fields.push(
+		// Aviso de costo + acción de incorporar + panel de insumos a incorporar (ancho completo).
 		{ fieldtype: "Section Break" },
 		{ fieldtype: "HTML", fieldname: "ext_cost_preview" },
-		// Acceso al mecanismo NATIVO de alta de Item Price (compra) para el producto seleccionado: registra el
-		// precio donde debe vivir (Item Price), sin capturar costo libre en la propuesta.
-		{
-			fieldtype: "Button",
-			fieldname: "ext_register_price",
-			label: __("Registrar precio de compra"),
-		},
 		{ fieldtype: "Button", fieldname: "add_external", label: __("Agregar a la lista") },
-		{ fieldtype: "HTML", fieldname: "external_list" }
-	);
+		{ fieldtype: "HTML", fieldname: "external_list" },
+		// Opción COMPLEMENTARIA al FINAL (debajo del panel de insumos, antes del footer): alta de producto
+		// nuevo como tarjetas horizontales compactas.
+		{ fieldtype: "Section Break", label: __("¿No existe? Crear producto nuevo") },
+		{ fieldtype: "HTML", fieldname: "ext_actions" },
+	];
 
 	const d = new frappe.ui.Dialog({
 		title: __("Agregar insumos externos"),
@@ -1209,6 +1401,13 @@ CFG.captureExternals = function (frm, opts) {
 			const p = frappe.model.get_new_doc("Item Price");
 			p.item_code = item;
 			p.buying = 1;
+			// Vigencia = fecha de ESTA cotización (no el default nativo "hoy"). El resolutor usa
+			// `get_item_price`, que exige `valid_from <= transaction_date` de la cotización; con el default
+			// "hoy", un precio registrado después de la fecha de la cotización no aplicaba (→ sin_costo). Se
+			// precarga `valid_from` con la fecha de la cotización desde la que se crea el producto, se conserva
+			// el mecanismo nativo de vigencia y NO se pide el dato al vendedor. No se vuelve vigente para
+			// cualquier fecha histórica ni se alteran precios existentes.
+			p.valid_from = frm.doc.transaction_date || frappe.datetime.get_today();
 			if (uom) p.uom = uom;
 			if (supplier) p.supplier = supplier;
 			if (defaultPL) p.price_list = defaultPL;
@@ -1228,6 +1427,11 @@ CFG.captureExternals = function (frm, opts) {
 				)
 				.then((qe) => {
 					if (!qe) return;
+					// `valid_from` ya viene precargado con la fecha de la cotización; si el Quick Entry lo
+					// expone, no se pide al vendedor: se oculta conservando ese valor.
+					if (qe.fields_dict && qe.fields_dict.valid_from) {
+						qe.set_df_property("valid_from", "hidden", 1);
+					}
 					if (qe.fields_dict && qe.fields_dict.price_list) {
 						if (defaultPL) {
 							// Hay lista predeterminada → se oculta el selector (ya precargada).
@@ -1266,53 +1470,80 @@ CFG.captureExternals = function (frm, opts) {
 	// Defaults sobre el nuevo doc: NO inventariable, comprable, no de venta. `force=true` muestra el diálogo
 	// rápido aunque Item no tenga `quick_entry=1`.
 	const createItem = (withPrice) => {
-		frappe.model.with_doctype("Item", () => {
-			const newItem = frappe.model.get_new_doc("Item");
-			newItem.is_stock_item = 0;
-			newItem.is_purchase_item = 1;
-			newItem.is_sales_item = 0;
-			frappe.ui.form
-				.make_quick_entry(
-					"Item",
-					(doc) => {
-						d.set_value("ext_item", doc.name);
-						onItemChange(); // precarga UdM + descripción del nuevo Item
-						frappe.show_alert({
-							message: __("Producto «{0}» creado.", [doc.item_name || doc.name]),
-							indicator: "green",
+		// 1) El vendedor elige el GRUPO DEFINITIVO navegando la jerarquía nativa (selector gráfico). El grupo
+		//    aporta la clasificación fiscal/contable (facturacion_mexico). Cancelar el selector → no se crea.
+		CFG.pickItemGroup(frm, (pickedGroup) => {
+			// 2) Alta: UdM NATIVA del sitio (Stock Settings, sin hardcode). El `item_code` se deja VACÍO: lo
+			//    genera el servidor AL GUARDAR (hook before_insert → prefijo del grupo + consecutivo nativo),
+			//    sin consumir serie en la navegación ni al cancelar.
+			frappe.db.get_single_value("Stock Settings", "stock_uom").then((defaultUom) => {
+				frappe.model.with_doctype("Item", () => {
+					const newItem = frappe.model.get_new_doc("Item");
+					newItem.is_stock_item = 0;
+					newItem.is_purchase_item = 1;
+					newItem.is_sales_item = 0;
+					if (defaultUom) newItem.stock_uom = defaultUom;
+					newItem.item_group = pickedGroup; // grupo definitivo elegido en el selector
+					frappe.ui.form
+						.make_quick_entry(
+							"Item",
+							(doc) => {
+								d.set_value("ext_item", doc.name);
+								onItemChange(); // precarga UdM + descripción del nuevo Item
+								frappe.show_alert({
+									message: __("Producto «{0}» creado.", [
+										doc.item_name || doc.name,
+									]),
+									indicator: "green",
+								});
+								if (withPrice) {
+									openItemPriceEntry(
+										doc.name,
+										doc.stock_uom,
+										d.get_value("ext_supplier")
+									);
+								}
+							},
+							null,
+							newItem,
+							true
+						)
+						.then((qe) => {
+							// Ocultar SOLO en este contexto los campos ya resueltos por el alta (no se piden al
+							// vendedor): grupo (selector), código (se genera al guardar) y stock/activo. Además se
+							// quita `reqd` de `item_code` EN ESTE diálogo para que el guardado proceda con el código
+							// vacío (lo completa el servidor); no toca el DocType ni otros flujos.
+							[
+								"is_stock_item",
+								"is_fixed_asset",
+								"asset_category",
+								"item_group",
+							].forEach((f) => {
+								if (qe && qe.fields_dict && qe.fields_dict[f])
+									qe.set_df_property(f, "hidden", 1);
+							});
+							if (qe && qe.fields_dict && qe.fields_dict.item_code) {
+								qe.set_df_property("item_code", "reqd", 0);
+								qe.set_df_property("item_code", "hidden", 1);
+							}
+							// `description` (habilitado en el Quick Entry por el Property Setter nativo) se
+							// reetiqueta SOLO en este diálogo a «Descripción general del producto», sin renombrar
+							// el campo globalmente. Opcional; se guarda en el maestro `Item.description`.
+							if (qe && qe.fields_dict && qe.fields_dict.description) {
+								qe.set_df_property(
+									"description",
+									"label",
+									__("Descripción general del producto")
+								);
+								qe.set_df_property("description", "reqd", 0);
+							}
 						});
-						if (withPrice) {
-							openItemPriceEntry(
-								doc.name,
-								doc.stock_uom,
-								d.get_value("ext_supplier")
-							);
-						}
-					},
-					null,
-					newItem,
-					true
-				)
-				.then((qe) => {
-					// Ocultar SOLO en este contexto conceptos innecesarios para el vendedor (sus valores quedan
-					// fijados por los defaults del nuevo doc). NO usa Property Setters globales.
-					["is_stock_item", "is_fixed_asset", "asset_category"].forEach((f) => {
-						if (qe && qe.fields_dict && qe.fields_dict[f])
-							qe.set_df_property(f, "hidden", 1);
-					});
 				});
+			});
 		});
 	};
-	d.fields_dict.ext_new_priced.$input.on("click", () => createItem(true));
-	d.fields_dict.ext_new_noprice.$input.on("click", () => createItem(false));
-
-	d.fields_dict.ext_register_price.$input.on("click", () =>
-		openItemPriceEntry(
-			d.get_value("ext_item"),
-			d.get_value("ext_uom"),
-			d.get_value("ext_supplier")
-		)
-	);
+	// Las acciones de alta ahora son tarjetas (presentación); conservan la lógica `createItem(withPrice)`.
+	CFG._renderExtCreateActions(d, (withPrice) => createItem(withPrice));
 
 	d.fields_dict.ext_item.df.onchange = onItemChange;
 	d.fields_dict.ext_qty.df.onchange = refreshExtPreview;
@@ -1347,6 +1578,15 @@ CFG.captureExternals = function (frm, opts) {
 	});
 	CFG._render_external_list(d, externals);
 	d.show();
+	// Evitar que el selector de producto abra automáticamente su lista al iniciar el modal (el foco inicial
+	// del diálogo caía en el Link y desplegaba el awesomplete). Se le quita el foco tras mostrar.
+	setTimeout(() => {
+		const il = d.fields_dict.ext_item;
+		if (il) {
+			if (il.awesomplete) il.awesomplete.close();
+			if (il.$input) il.$input.blur();
+		}
+	}, 30);
 };
 
 // --- Configurador de BOLSA DE HORAS -----------------------------------------------------------------

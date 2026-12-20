@@ -74,8 +74,6 @@ def _on_workflow_transition(doc, old_state: str, new_state: str):
 		_ensure_project_on_won(doc)
 		return
 
-	# Aprobada → Enviada al Cliente: optionally add future logic here
-
 
 def _ensure_project_on_won(doc) -> None:
 	"""Invariante funcional: **toda Quotation que llega a «Ganada» DEBE crear su Project y programa**. La

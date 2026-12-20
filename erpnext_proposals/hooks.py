@@ -137,6 +137,7 @@ fixtures = [
 					"proposal_data_col",
 					"proposal_quotation",
 					"proposal_capture_profile",
+					"proposal_group_hint",
 					"proposal_manufacturer",
 					"proposal_manufacturer_part_no",
 					"proposal_supplier",
@@ -175,6 +176,10 @@ fixtures = [
 					"Sales Order Item-cost_center-reqd",
 					"Purchase Order Item-cost_center-reqd",
 					"Purchase Invoice Item-cost_center-reqd",
+					# Descripción general del producto en el alta rápida de Item (ADR captura de insumos):
+					# habilita el campo nativo `description` en el Quick Entry de Item (se reetiqueta solo en
+					# nuestro configurador). Opcional; no modifica esquema ni datos.
+					"Item-description-allow_in_quick_entry",
 				],
 			]
 		],
@@ -347,6 +352,12 @@ doc_events = {
 	"Sales Order": {
 		"validate": "erpnext_proposals.erpnext_proposals.utils.sales_order.on_sales_order_validate",
 		"on_submit": "erpnext_proposals.erpnext_proposals.utils.sales_order.on_sales_order_submit",
+	},
+	# Nomenclatura definitiva: genera el `item_code` (prefijo del Item Group + consecutivo nativo) al guardar
+	# un producto creado SIN código desde el configurador de insumos externos. Solo actúa con item_code vacío
+	# (no toca NCE ni productos existentes). Ver utils/configurator.item_before_insert_autoname.
+	"Item": {
+		"before_insert": "erpnext_proposals.erpnext_proposals.utils.configurator.item_before_insert_autoname",
 	},
 	# Continuidad de identidad del producto hacia la compra (ADR-0038): propaga fabricante / No. de parte
 	# desde el renglón de Orden de Venta de origen a los campos nativos del renglón de Orden de Compra
