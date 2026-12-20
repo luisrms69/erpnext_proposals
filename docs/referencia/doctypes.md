@@ -1,7 +1,7 @@
 <!--
   ARCHIVO GENERADO AUTOMÁTICAMENTE. NO EDITAR MANUALMENTE.
   Regenerar con: python3 scripts/generate_reference.py
-  Fecha generación: 2026-09-02 21:50
+  Fecha generación: 2026-12-19 21:01
 -->
 
 
@@ -13,6 +13,16 @@ DocTypes del app organizados por módulo. Incluye campos activos (excluye Sectio
 ## ERPNext Proposals
 
 
+### Proposal Commercial Grade _Child table_
+
+Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_commercial_grade/proposal_commercial_grade.json`
+
+
+| Campo | Label | Tipo | Requerido | Opciones |
+|---|---|---|---|---|
+| `grade` | Categoría (Employee Grade) | Link | ✅ | Employee Grade |
+
+
 ### Proposal Cost Matrix
 
 Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_cost_matrix/proposal_cost_matrix.json`
@@ -20,7 +30,9 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_cost_matrix/propos
 
 | Campo | Label | Tipo | Requerido | Opciones |
 |---|---|---|---|---|
-| `designation` | Designation | Link | ✅ | Designation |
+| `company` | Company | Link | ✅ | Company |
+| `grade` | Categoría (Employee Grade) | Link | ✅ | Employee Grade |
+| `designation` | Designation (histórico) | Link |  | Designation |
 | `avg_costing_rate` | Costo/hora Promedio | Currency |  |  |
 | `avg_billing_rate` | Precio/hora Promedio | Currency |  |  |
 | `employee_count` | Empleados | Int |  |  |
@@ -62,6 +74,19 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_economic_behavior_
 | `economic_behavior` | Comportamiento económico | Select | ✅ | one_time… |
 | `interval` | Intervalo | Select |  | … |
 | `interval_count` | Cada N intervalos | Int |  |  |
+| `commitment_months` | Compromiso (meses) | Int |  |  |
+| `distribute_over_term` | Distribuir importe en el plazo | Check |  |  |
+
+
+### Proposal Operative Assignee Rule _Child table_
+
+Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_operative_assignee_rule/proposal_operative_assignee_rule.json`
+
+
+| Campo | Label | Tipo | Requerido | Opciones |
+|---|---|---|---|---|
+| `item_group` | Item Group | Link | ✅ | Item Group |
+| `assignee` | Responsable | Link | ✅ | User |
 
 
 ### Proposal Optional Section _Child table_
@@ -84,7 +109,24 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_phase/proposal_pha
 | `phase_code` | Phase Code | Data | ✅ |  |
 | `phase_name` | Phase Name | Data | ✅ |  |
 | `sequence` | Sequence | Int | ✅ |  |
+| `color` | Color | Color |  |  |
 | `enabled` | Enabled | Check |  |  |
+
+
+### Proposal Quotation Section _Child table_
+
+Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_quotation_section/proposal_quotation_section.json`
+
+
+| Campo | Label | Tipo | Requerido | Opciones |
+|---|---|---|---|---|
+| `title` | Título | Data |  |  |
+| `hide_title` | Ocultar título | Check |  |  |
+| `page_break_before` | Salto de página antes | Check |  |  |
+| `content` | Contenido | Text Editor |  |  |
+| `sequence` | Sequence | Int |  |  |
+| `proposal_section` | Proposal Section | Link |  | Proposal Section |
+| `is_executive_summary` | Is Executive Summary | Check |  |  |
 
 
 ### Proposal Required Item _Child table_
@@ -97,13 +139,28 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_required_item/prop
 | `item` | Item | Link | ✅ | Item |
 | `qty` | Qty | Float | ✅ |  |
 | `uom` | Unidad | Link |  | UOM |
+| `manufacturer` | Fabricante | Link |  | Manufacturer |
+| `manufacturer_part_no` | No. de parte del fabricante | Data |  |  |
+| `supplier` | Proveedor | Link |  | Supplier |
+| `description` | Descripción particular | Small Text |  |  |
+| `source_item_row` | Renglón de origen | Data |  |  |
+| `requirement_kind` | Tipo de requerimiento | Select |  | external_input… |
+| `provisioning_channel` | Canal de aprovisionamiento | Select |  | material_request… |
 | `auto_generated` | Auto Generated | Check |  |  |
 | `frozen_cost_rate` | Costo de compra (guardado) | Currency |  |  |
 | `frozen_cost_source` | Origen del costo | Data |  |  |
+| `frozen_cost_currency` | Moneda base del costo | Link |  | Currency |
+| `frozen_cost_source_amount` | Importe original del costo | Float |  |  |
+| `frozen_cost_source_currency` | Moneda origen del costo | Link |  | Currency |
+| `frozen_cost_exchange_rate` | Tipo de cambio aplicado | Float |  |  |
 | `cost_locked` | Costo ya guardado | Check |  |  |
 | `economic_behavior` | Comportamiento económico (congelado) | Data |  |  |
 | `billing_interval` | Intervalo de recurrencia (congelado) | Data |  |  |
 | `billing_interval_count` | Conteo de intervalo (congelado) | Int |  |  |
+| `commitment_months` | Compromiso en meses (congelado) | Int |  |  |
+| `economic_source` | Origen de condiciones económicas | Select |  | … |
+| `economic_override` | Condición económica modificada (excepción) | Check |  |  |
+| `distribute_over_term` | Distribuir importe en el plazo | Check |  |  |
 
 
 ### Proposal Required Item Rule _Child table_
@@ -116,6 +173,8 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_required_item_rule
 | `source_type` | Aplicar a | Select | ✅ | Item… |
 | `source` | Item / Item Group | Dynamic Link | ✅ | source_type |
 | `required_item` | Item requerido | Link | ✅ | Item |
+| `quantity_mode` | Modo de cantidad | Select |  | fijo… |
+| `base_qty` | Cantidad base | Float |  |  |
 
 
 ### Proposal Section
@@ -140,9 +199,27 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_settings/proposal_
 | Campo | Label | Tipo | Requerido | Opciones |
 |---|---|---|---|---|
 | `company` | Compañía | Link | ✅ | Company |
+| `commercial_root_item_group` | Item Group raíz del catálogo | Link |  | Item Group |
+| `external_classification_root_item_group` | Raíz de clasificación de insumos externos | Link |  | Item Group |
 | `required_item_rules` | Reglas Item / Item Group → Items requeridos | Table |  | Proposal Required Item Rule |
+| `operative_assignee_rules` | Reglas Item Group → Responsable operativo | Table |  | Proposal Operative Assignee Rule |
 | `economic_behavior_rules` | Comportamiento económico por Item / Item Group | Table |  | Proposal Economic Behavior Rule |
 | `default_contract_term_months` | Plazo contractual por defecto (meses) | Int |  |  |
+| `default_economic_behavior` | Comportamiento económico por defecto | Select |  | … |
+| `default_billing_interval` | Periodicidad por defecto (si recurrente) | Select |  | … |
+| `default_billing_interval_count` | Intervalos por periodo (por defecto) | Int |  |  |
+| `default_commitment_months` | Compromiso por defecto (meses) | Int |  |  |
+| `default_distribute_over_term` | Distribuir importe en el plazo (por defecto) | Check |  |  |
+| `default_financing_cost_rate` | Costo anual de financiamiento por defecto (%) | Percent |  |  |
+| `duration_sensitivity_down_percent` | Sensibilidad inferior (%) | Percent |  |  |
+| `duration_sensitivity_up_percent` | Sensibilidad superior (%) | Percent |  |  |
+| `auto_create_project_on_won` | Crear Proyecto automáticamente (deprecado) | Check |  |  |
+| `auto_create_sales_order_on_won` | Generar automáticamente Orden de Venta | Check |  |  |
+| `auto_submit_sales_order_on_won` | Formalizar automáticamente Orden de Venta | Check |  |  |
+| `send_won_notification_email` | Enviar correo de notificación | Check |  |  |
+| `won_notification_email` | Correo de notificación | Data |  | Email |
+| `won_notification_email_template` | Plantilla de correo | Link |  | Email Template |
+| `commercial_grades` | Categorías comercializables (Employee Grade) | Table |  | Proposal Commercial Grade |
 
 
 ### Proposal Template
@@ -159,6 +236,18 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_template/proposal_
 | `letter_head` | Letter Head | Link |  | Letter Head |
 | `separate_cover_page` | Portada separada (2 renders + merge) | Check |  |  |
 | `sections` | Sections | Table |  | Proposal Template Section |
+| `template_items` | Default Products | Table |  | Proposal Template Item |
+
+
+### Proposal Template Item _Child table_
+
+Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_template_item/proposal_template_item.json`
+
+
+| Campo | Label | Tipo | Requerido | Opciones |
+|---|---|---|---|---|
+| `item` | Item | Link | ✅ | Item |
+| `item_name` | Item Name | Data |  |  |
 
 
 ### Proposal Template Section _Child table_
@@ -187,6 +276,8 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/quotation_scope_item/quotat
 |---|---|---|---|---|
 | `scope_item` | Scope Item | Link |  | Scope Item |
 | `item_code` | Item Code | Data |  |  |
+| `source_type` | Origen (tipo) | Data |  |  |
+| `source_row` | Fila origen | Data |  |  |
 | `sequence` | Seq | Int |  |  |
 | `auto_generated` | Auto Generated | Check |  |  |
 | `code` | Code | Data |  |  |
@@ -198,8 +289,9 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/quotation_scope_item/quotat
 | `phase` | Phase | Link |  | Proposal Phase |
 | `erpnext_item` | ERPNext Item (deprecated) | Link |  | Item |
 | `estimated_hours` | Estimated Hours | Float |  |  |
-| `activity_type` | Activity Type (legacy, oculto) | Link |  | Activity Type |
-| `designation` | Designation | Link |  | Designation |
+| `activity_type` | Activity Type | Link |  | Activity Type |
+| `designation` | Designation (histórico) | Link |  | Designation |
+| `grade` | Categoría (Employee Grade) | Link |  | Employee Grade |
 | `project_task` | Project Task | Link |  | Task |
 | `planned_start_offset_days` | Planned Start Offset (days) | Data |  |  |
 | `moment` | Moment | Data |  |  |
@@ -209,7 +301,6 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/quotation_scope_item/quotat
 | `costing_rate` | Tasa de costo | Currency |  |  |
 | `rate_source` | Fuente de tasa | Data |  |  |
 | `rate_locked` | Costo congelado | Check |  |  |
-| `rate_locked_on` | Congelado el | Datetime |  |  |
 
 
 ### Scope Item
@@ -220,23 +311,26 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/scope_item/scope_item.json`
 | Campo | Label | Tipo | Requerido | Opciones |
 |---|---|---|---|---|
 | `code` | Code | Data | ✅ |  |
-| `sequence` | Sequence | Int |  |  |
 | `title` | Title | Data | ✅ |  |
-| `enabled` | Enabled | Check |  |  |
-| `visible_in_proposal` | Visible in Proposal | Check |  |  |
-| `is_internal_cost_task` | Tarea interna de costo | Check |  |  |
+| `phase` | Phase | Link |  | Proposal Phase |
+| `estimated_hours` | Estimated Hours | Float |  |  |
+| `quantity_mode` | Modo de cantidad | Select |  | fijo… |
+| `default_designation` | Default Designation (histórico) | Link |  | Designation |
+| `default_grade` | Categoría por defecto (Employee Grade) | Link |  | Employee Grade |
+| `default_assignee` | Responsable de ejecución | Link |  | User |
+| `erpnext_items` | ERPNext Items | Table |  | Scope Item ERPNext Item |
+| `erpnext_item` | ERPNext Item | Link |  | Item |
 | `description` | Description | Text Editor |  |  |
 | `deliverable` | Deliverable | Text Editor |  |  |
-| `phase` | Phase | Link |  | Proposal Phase |
-| `erpnext_item` | ERPNext Item | Link |  | Item |
-| `erpnext_items` | ERPNext Items | Table |  | Scope Item ERPNext Item |
-| `estimated_hours` | Estimated Hours | Float |  |  |
-| `default_designation` | Default Designation | Link |  | Designation |
+| `visible_in_proposal` | Visible in Proposal | Check |  |  |
+| `enabled` | Enabled | Check |  |  |
+| `sequence` | Sequence | Int |  |  |
+| `is_internal_cost_task` | Tarea interna de costo | Check |  |  |
 | `planned_start_offset_days` | Planned Start Offset (days) | Data |  |  |
-| `moment` | Moment | Data |  |  |
 | `planned_duration_days` | Planned Duration (days) | Int |  |  |
 | `is_milestone` | Is Milestone | Check |  |  |
 | `depends_on_scope_items` | Depends On (Scope Items) | Table |  | Scope Item Dependency |
+| `moment` | Moment | Data |  |  |
 
 
 ### Scope Item Dependency _Child table_

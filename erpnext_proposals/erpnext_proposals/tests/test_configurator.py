@@ -14,8 +14,13 @@ import unittest
 
 import frappe
 
-from erpnext_proposals.erpnext_proposals.tests.company import get_test_company, get_test_uom
+from erpnext_proposals.erpnext_proposals.tests.company import (
+	get_test_company,
+	get_test_item_group,
+	get_test_uom,
+)
 from erpnext_proposals.erpnext_proposals.utils import configurator as cfg
+from erpnext_proposals.erpnext_proposals.utils.item_cost import resolve_external_cost
 
 ABOVE = "_Test CFG Above"  # grupo POR ENCIMA de la raíz comercial, con perfil "bolsa_horas"
 ROOT = "_Test CFG Root"  # raíz comercial (sin perfil)
@@ -166,3 +171,97 @@ class TestCaptureProfileRegistry(unittest.TestCase):
 	def test_handlers_sin_apps_registradas(self):
 		# erpnext_proposals declara el hook vacío; sin otras apps que lo extiendan → lista vacía.
 		self.assertEqual(cfg.get_capture_profile_handlers(), [])
+
+
+class TestCommercialSalesItemQueryFilters(unittest.TestCase):
+	"""Regresión: la link-query debe aceptar `filters` como dict (ruta del Link get_query) y como string
+	JSON (ruta `frappe.call` con objeto, que Frappe serializa por HTTP) sin lanzar
+	`AttributeError: 'str' object has no attribute 'get'`, devolviendo el mismo resultado."""
+
+	def test_filters_dict_y_string_json_equivalentes(self):
+		import json
+
+		company = get_test_company()
+		filt = {"company": company, "item_group": "_EP No Existe Grupo"}
+		as_dict = cfg.commercial_sales_item_query(
+			txt="", searchfield="name", start=0, page_len=20, filters=filt
+		)
+		as_str = cfg.commercial_sales_item_query(
+			txt="", searchfield="name", start=0, page_len=20, filters=json.dumps(filt)
+		)
+		self.assertIsInstance(as_dict, list)
+		self.assertIsInstance(as_str, list)
+		self.assertEqual(as_dict, as_str)
+
+	def test_filters_string_sin_item_group_no_lanza(self):
+		import json
+
+		# Sin item_group: resuelve raíz comercial; con string JSON tampoco debe lanzar.
+		res = cfg.commercial_sales_item_query(filters=json.dumps({"company": get_test_company()}))
+		self.assertIsInstance(res, list)
+
+
+class TestExternalCostPreview(unittest.TestCase):
+	"""`external_cost_preview` es un passthrough de SOLO LECTURA al resolutor ÚNICO del motor
+	(`resolve_external_cost`): el costo unitario y la moneda deben coincidir EXACTAMENTE, y el total ser
+	``unit * qty``. Garantiza que lo mostrado en el configurador es idéntico a la evaluación económica."""
+
+	UOM = "_EP ExtPrev UOM"
+	PL = "_EP ExtPrev Buying"
+	ITEM = "_EP ExtPrev Item"
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.company = get_test_company()
+		get_test_uom(cls.UOM)
+		if not frappe.db.exists("Price List", cls.PL):
+			frappe.get_doc(
+				{
+					"doctype": "Price List",
+					"price_list_name": cls.PL,
+					"buying": 1,
+					"selling": 0,
+					"currency": "MXN",
+				}
+			).insert(ignore_permissions=True)
+		if not frappe.db.exists("Item", cls.ITEM):
+			frappe.get_doc(
+				{
+					"doctype": "Item",
+					"item_code": cls.ITEM,
+					"item_name": cls.ITEM,
+					"item_group": get_test_item_group(),
+					"stock_uom": cls.UOM,
+					"is_stock_item": 0,
+					"is_purchase_item": 1,
+					"item_defaults": [{"company": cls.company, "default_price_list": cls.PL}],
+				}
+			).insert(ignore_permissions=True)
+		if not frappe.db.exists("Item Price", {"item_code": cls.ITEM, "price_list": cls.PL}):
+			frappe.get_doc(
+				{
+					"doctype": "Item Price",
+					"item_code": cls.ITEM,
+					"price_list": cls.PL,
+					"buying": 1,
+					"price_list_rate": 250.0,
+					"valid_from": "2000-01-01",
+					"uom": cls.UOM,
+				}
+			).insert(ignore_permissions=True)
+		frappe.db.commit()  # nosemgrep — fixtures de test
+
+	def test_preview_espeja_resolutor_y_escala_total(self):
+		txn = frappe.utils.today()
+		ec = resolve_external_cost(self.ITEM, self.UOM, txn, self.company)
+		p = cfg.external_cost_preview(
+			item_code=self.ITEM, qty=3, company=self.company, transaction_date=txn, uom=self.UOM
+		)
+		self.assertAlmostEqual(p["unit"], float(ec.amount or 0), places=4)
+		self.assertAlmostEqual(p["total"], float(ec.amount or 0) * 3, places=4)
+		self.assertEqual(p["currency"], ec.normalized_currency)
+		self.assertEqual(p["source"], ec.source)
+
+	def test_preview_sin_item_devuelve_vacio(self):
+		self.assertEqual(cfg.external_cost_preview(item_code=None), {})

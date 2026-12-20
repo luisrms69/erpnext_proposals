@@ -28,5 +28,15 @@
   "property_type": "Check",
   "value": "1",
   "name": "Purchase Invoice Item-cost_center-reqd"
+ },
+ {
+  "doctype": "Property Setter",
+  "doctype_or_field": "DocField",
+  "doc_type": "Item",
+  "field_name": "description",
+  "property": "allow_in_quick_entry",
+  "property_type": "Check",
+  "value": "1",
+  "name": "Item-description-allow_in_quick_entry"
  }
 ]

@@ -68,6 +68,28 @@ class TestOfficialDocumentProtection(unittest.TestCase):
 			u.insert(ignore_permissions=True)
 			u.add_roles("System Manager")
 
+		# Hermeticidad en site recién instalado: insertar la Quotation con Customer formatea su dirección,
+		# lo que exige un Address Template por defecto (frappe contacts.get_default_address_template → BD
+		# `is_default=1`). Un site fresco de CI no lo tiene. Se crea con el mecanismo NATIVO (plantilla por
+		# defecto de Frappe) SOLO si falta; es un master a nivel de sitio que requiere el formateo de
+		# direcciones de toda la suite, por lo que NO se borra en tearDown (borrarlo reintroduciría la brecha).
+		if not frappe.db.exists("Address Template", {"is_default": 1}):
+			from frappe.contacts.doctype.address_template.address_template import (
+				get_default_address_template,
+			)
+
+			country = frappe.db.get_value("Company", cls.company, "country") or frappe.db.get_value(
+				"Country", {}, "name"
+			)
+			frappe.get_doc(
+				{
+					"doctype": "Address Template",
+					"country": country,
+					"is_default": 1,
+					"template": get_default_address_template(),
+				}
+			).insert(ignore_permissions=True)
+
 		q = frappe.get_doc(
 			{
 				"doctype": "Quotation",

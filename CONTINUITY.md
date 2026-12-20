@@ -1,29 +1,38 @@
 # CONTINUITY.md — erpnext_proposals
 
-**Fecha:** 2026-12-17
-**Rama activa:** `feat/procurement-requirements-registry` (base `upstream/version-16` = v0.43.0 → objetivo **v0.44.0**, MINOR)
-**Tarea actual:** Registro centralizado de adquisiciones (espejo de abastecimiento) + correcciones del configurador comercial.
+**Fecha:** 2026-12-19
+**Rama activa:** `feat/configurador-asistente-inicial` (base `upstream/version-16` = v0.44.0 → objetivo **v0.45.0**, MINOR)
+**Tarea actual:** UX del configurador de insumos externos + costo por vigencia de la cotización + «Descripción general del producto» (Property Setter) + retiro del mecanismo provisional de clasificación.
 
 ---
 
-## PR actual — v0.44.0 (`feat/procurement-requirements-registry`)
+## PR actual — v0.45.0 (`feat/configurador-asistente-inicial`)
 
 Commits:
-- `d4c229c` — registro centralizado de adquisiciones (espejo de abastecimiento) en `Proposal Required Item`
-  (`requirement_kind`/`provisioning_channel`); costo contado una vez (sin doble conteo); fix `_item_is_nce`
-  (discrimina NCE por `ms_product_id`, no por `ms_catalog_active`).
-- `0c1e915` — configurador: selector acotado a la **raíz comercial** (familias terminales + link-query
-  `commercial_sales_item_query`) y **reutilización de la fila inicial** en las 3 rutas de captura
-  (producto/servicio/bolsa de horas), eliminando la fila vacía que bloqueaba el guardado.
-- `8767a14` — corrige `insert_after` roto de `proposal_financing_section` (→ `proposal_contract_term_months`)
-  que rompía el layout de Quotation en `migrate` fresco (staging): alcance y artículos requeridos no aparecían.
+- `fec452e` — asistente comercial visual, UX de configuradores y presentación de la Evaluación Económica.
+- `64d30a2` — configurador de insumos externos reutilizable, alta simplificada de productos y registro
+  nativo de precio de compra.
+- `37631a1` — UX del modal de insumos externos (producto existente como sección principal; alta de producto
+  nuevo como tarjetas horizontales compactas al final; descripción junto a la captura; el selector no
+  auto-despliega su lista); **costo**: el alta de Item Price fija `valid_from = transaction_date` de la
+  cotización (corrige costo $0 por precio aún no vigente a la fecha de la propuesta); el materializador
+  re-resuelve costos no determinados **solo en Borrador** (economía aprobada inmutable); «Descripción general
+  del producto» vía Property Setter `Item.description.allow_in_quick_entry=1` (reetiquetada solo en nuestro
+  diálogo); **retiro completo del mecanismo provisional** (generador `PEND-`, `provisional_item_group`,
+  precarga, avisos y bloqueos won/emisión); `docs/referencia` regenerada.
+- (+ bump `__version__` a **0.45.0** y esta actualización de CONTINUITY.)
 
-Suite completa **1059 OK** (site de pruebas migrado).
+Suite completa **1063 OK** (site de pruebas migrado). Resolutor/fórmulas económicas intactos.
 
-**Config por-sitio para staging (GUI, no viaja en fixtures):** setear `proposal_capture_profile` en
-`Bolsas de Horas` = `bolsa_horas` y `Consultoría y Asesoría` = `servicio_profesional`.
+**Config por-sitio (GUI, no viaja en fixtures):** ver el procedimiento privado de despliegue (§B) —
+Proposal Settings (por Company), `Stock Settings.stock_uom`, `Buying Settings.buying_price_list`,
+`item_naming_by="Item Code"`, descripciones de Item Groups (`proposal_group_hint`), Tags
+`Recomendado-Propuestas`. El Property Setter de descripción se aplica por `bench migrate`.
 
-> El contexto previo (ADR-0038/0039) se conserva abajo como historial.
+**Regularización del site de desarrollo (GUI, pendiente de autorización):** producto de prueba de alta en
+el grupo «Pendientes de clasificación» + valor huérfano `provisional_item_group` en Proposal Settings.
+
+> El contexto previo (ADR-0038/0039, v0.44.0) se conserva abajo como historial.
 
 ---
 

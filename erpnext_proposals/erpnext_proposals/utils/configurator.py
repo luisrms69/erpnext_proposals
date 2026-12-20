@@ -152,15 +152,19 @@ def commercial_sales_item_query(
 	searchfield: str | None = None,
 	start: int = 0,
 	page_len: int = 20,
-	filters: dict | None = None,
+	filters: dict | str | None = None,
 ) -> list:
 	"""Link-query del selector «Producto o servicio» del configurador (ADR-0038): Items **vendibles y
 	activos** acotados a la **familia TERMINAL elegida** (``filters.item_group``) o, si aún no se eligió
 	familia, al **subárbol de la raíz comercial** de la Company (``commercial_root_item_group`` de Proposal
 	Settings). **Nunca** devuelve Items fuera de la raíz comercial (sin raíz configurada → lista vacía).
 	Mecanismo NATIVO de Frappe (``get_query → query``); reutiliza el mismo selector/diálogo, no agrega
-	configuración. Devuelve ``[[item_code, item_name], …]``."""
-	filters = filters or {}
+	configuración. Devuelve ``[[item_code, item_name], …]``.
+
+	``filters`` admite **dict** (ruta del Link ``get_query``, que lo entrega ya parseado) **o string JSON**
+	(cuando se invoca por ``frappe.call`` con un objeto, que Frappe serializa por HTTP). Se normaliza para
+	evitar ``AttributeError: 'str' object has no attribute 'get'``."""
+	filters = frappe.parse_json(filters) if isinstance(filters, str) else (filters or {})
 	company = filters.get("company")
 	item_group = filters.get("item_group")
 	item_filters = {"is_sales_item": 1, "disabled": 0}
@@ -191,6 +195,34 @@ def commercial_sales_item_query(
 		page_length=int(page_len or 20),
 	)
 	return [[r.name, r.item_name] for r in rows]
+
+
+@frappe.whitelist()
+def commercial_families(company: str | None = None) -> list:
+	"""Familias comerciales ELEGIBLES para el asistente de propuesta: Item Groups **terminales**
+	(`is_group=0`) del subárbol de la raíz comercial (`commercial_root_item_group` de Proposal Settings)
+	que tienen **al menos un Item vendible y activo**. Mismo alcance que ``commercial_sales_item_query``,
+	solo lectura; no agrega configuración. Sin raíz comercial → ``[]`` (el asistente no muestra familias).
+	Devuelve ``[{name, label, count}]`` ordenado por `lft` (orden del árbol)."""
+	root = commercial_root_item_group(company)
+	if not root:
+		return []
+	rg = frappe.db.get_value("Item Group", root, ["lft", "rgt"], as_dict=True)
+	if not rg:
+		return []
+	groups = frappe.get_all(
+		"Item Group",
+		filters={"lft": [">=", rg.lft], "rgt": ["<=", rg.rgt], "is_group": 0},
+		fields=["name", "lft"],
+		order_by="lft asc",
+		limit_page_length=0,
+	)
+	out = []
+	for g in groups:
+		count = frappe.db.count("Item", {"item_group": g.name, "is_sales_item": 1, "disabled": 0})
+		if count:
+			out.append({"name": g.name, "label": g.name, "count": count})
+	return out
 
 
 def commercial_grade_cost_issues(company: str | None, grades) -> list[tuple]:
@@ -310,3 +342,156 @@ def get_capture_profile_handlers() -> list[dict]:
 			continue
 		handlers.extend(result if isinstance(result, list) else [result])
 	return handlers
+
+
+@frappe.whitelist()
+def external_cost_preview(
+	item_code: str | None = None,
+	qty: float | str | None = 1,
+	company: str | None = None,
+	transaction_date: str | None = None,
+	uom: str | None = None,
+) -> dict:
+	"""Costo externo de REFERENCIA (solo lectura) para el configurador comercial (insumos externos).
+
+	NO introduce cálculo, resolutor ni conversión nueva: delega en ``resolve_external_cost`` —el resolutor
+	ÚNICO del motor económico— con los MISMOS argumentos que usa la evaluación económica (UOM = ``stock_uom``
+	del Item como en ``required_items``; ``transaction_date`` y Company de la cotización; SIN ``target_currency``
+	→ moneda base/normalizada, idéntica a economics). El total es ``unit * qty`` (no es un cálculo económico).
+	No persiste nada ni crea Item Prices. Devuelve ``{}`` si no hay Item."""
+	from erpnext_proposals.erpnext_proposals.utils.item_cost import resolve_external_cost
+
+	if not item_code:
+		return {}
+	company = company or frappe.defaults.get_global_default("company")
+	txn = transaction_date or frappe.utils.today()
+	uom = uom or frappe.db.get_value("Item", item_code, "stock_uom")
+	ec = resolve_external_cost(item_code, uom, txn, company)
+	q = flt(qty) or 1
+	unit = flt(ec.amount)
+	return {
+		"unit": unit,
+		"total": unit * q,
+		"currency": ec.normalized_currency,
+		"source": ec.source,
+	}
+
+
+# --- Selector gráfico de Item Groups para insumos externos (navegación de la jerarquía NATIVA) ---------
+# Etiqueta (Tag nativa de Frappe) convenida para marcar grupos FINALES recomendados. La asigna el
+# responsable del catálogo por la GUI (sidebar de Tags); es config COMPARTIDA (tag a nivel documento) y
+# respeta permisos. No usa Custom Fields, child tables, localStorage ni catálogos paralelos.
+PROPOSAL_RECOMMENDED_TAG = "Recomendado-Propuestas"
+
+
+@frappe.whitelist()
+def external_classification_root(company: str | None = None) -> str:
+	"""Raíz del selector de insumos externos: Proposal Settings.external_classification_root_item_group de la
+	Company; si no hay, «All Item Groups»."""
+	root = None
+	if company and frappe.db.exists("Proposal Settings", company):
+		root = frappe.db.get_value("Proposal Settings", company, "external_classification_root_item_group")
+	return root or "All Item Groups"
+
+
+@frappe.whitelist()
+def item_group_children(parent: str | None = None, company: str | None = None) -> dict:
+	"""Hijos de un Item Group para el selector gráfico (jerarquía NATIVA, sin nombres/niveles hardcodeados).
+	`parent` vacío → raíz configurada. Respeta permisos (get_list). Incluye la descripción de ayuda
+	(``proposal_group_hint``) y, para grupos finales, el nº de ítems comprables. Devuelve también si `parent`
+	es la raíz (para que el cliente muestre u oculte «Recomendados» y el botón de regreso)."""
+	root = external_classification_root(company)
+	node = parent or root
+	children = frappe.get_list(
+		"Item Group",
+		filters={"parent_item_group": node},
+		fields=["name", "is_group", "proposal_group_hint"],
+		order_by="is_group desc, name asc",
+		limit_page_length=0,
+	)
+	out = []
+	for c in children:
+		count = (
+			0
+			if c.is_group
+			else frappe.db.count("Item", {"item_group": c.name, "is_purchase_item": 1, "disabled": 0})
+		)
+		out.append(
+			{"name": c.name, "is_group": c.is_group, "hint": c.proposal_group_hint or "", "count": count}
+		)
+	return {"root": root, "parent": node, "is_root": node == root, "children": out}
+
+
+@frappe.whitelist()
+def recommended_item_groups(company: str | None = None) -> list:
+	"""Grupos FINALES (is_group=0) recomendados: dentro del subárbol de la raíz configurada y etiquetados con
+	la Tag nativa convenida (``PROPOSAL_RECOMMENDED_TAG``). Config compartida y administrable por GUI (Tags),
+	respeta permisos. Sin recomendados → ``[]``."""
+	root = external_classification_root(company)
+	rg = frappe.db.get_value("Item Group", root, ["lft", "rgt"], as_dict=True)
+	if not rg:
+		return []
+	rows = frappe.get_list(
+		"Item Group",
+		filters={
+			"is_group": 0,
+			"lft": [">=", rg.lft],
+			"rgt": ["<=", rg.rgt],
+			"_user_tags": ["like", f"%{PROPOSAL_RECOMMENDED_TAG}%"],
+		},
+		fields=["name", "proposal_group_hint"],
+		order_by="name asc",
+		limit_page_length=0,
+	)
+	return [{"name": r.name, "hint": r.proposal_group_hint or ""} for r in rows]
+
+
+# --- Nomenclatura definitiva de productos del configurador de insumos externos -----------------------
+# Palabras de enlace que NO aportan al prefijo (se eliminan al derivarlo del nombre del Item Group).
+_PREFIX_STOPWORDS = frozenset(
+	{"DE", "Y", "E", "LA", "EL", "LOS", "LAS", "PARA", "CON", "A", "DEL", "EN", "POR", "U", "O"}
+)
+
+
+def proposal_item_code_prefix(item_group: str | None) -> str:
+	"""Prefijo DETERMINISTA derivado del nombre del Item Group (sin tabla de mapeo ni campo de prefijo):
+	normaliza a mayúsculas sin acentos ni caracteres especiales, elimina palabras de enlace, toma las 3
+	primeras letras de cada palabra significativa y limita a 9 caracteres. Ej.: «Equipos de Cómputo» →
+	`EQUCOM`. Si dos grupos derivan el mismo prefijo COMPARTEN serie (es el comportamiento natural de
+	``make_autoname``/``tabSeries``), lo cual es aceptable: el Item Group ya identifica el grupo."""
+	import re
+	import unicodedata
+
+	name = (
+		(frappe.db.get_value("Item Group", item_group, "item_group_name") or item_group or "")
+		if item_group
+		else ""
+	)
+	norm = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").upper()
+	words = [w for w in re.split(r"[^A-Z0-9]+", norm) if w and w not in _PREFIX_STOPWORDS]
+	return ("".join(w[:3] for w in words)[:9]) or "ITEM"
+
+
+def item_before_insert_autoname(doc, method=None) -> None:
+	"""`before_insert` de Item: genera el ``item_code`` DEFINITIVO al guardar un producto creado SIN código
+	(flujo del configurador de insumos externos). Prefijo del Item Group (``proposal_item_code_prefix``) +
+	consecutivo nativo de 4 dígitos (``make_autoname`` → ``tabSeries``, atómico y único ante concurrencia).
+
+	Solo actúa si ``item_code`` viene VACÍO: en un sitio con ``item_naming_by='Item Code'`` eso únicamente
+	ocurre en este flujo, por lo que NO toca Microsoft NCE (que fija su ``item_code`` explícito) ni productos
+	existentes. Corre ANTES de ``autoname`` (que hará ``name = item_code``). El consecutivo se consume solo al
+	guardar (no en la navegación ni al cancelar)."""
+	if doc.get("item_code") or not doc.get("item_group"):
+		return
+	from frappe.model.naming import make_autoname
+
+	prefix = proposal_item_code_prefix(doc.get("item_group"))
+	code = make_autoname(prefix + "-.####")
+	# Colisión con un código PREEXISTENTE (p. ej. importado fuera de la serie): avanzar el consecutivo nativo
+	# hasta obtener uno libre. `make_autoname`/`tabSeries` ya es atómico ante concurrencia; este guard cubre
+	# choques con nombres previos sin recurrir a hashes ni a búsquedas de máximo.
+	guard = 0
+	while frappe.db.exists("Item", code) and guard < 1000:
+		code = make_autoname(prefix + "-.####")
+		guard += 1
+	doc.item_code = code
