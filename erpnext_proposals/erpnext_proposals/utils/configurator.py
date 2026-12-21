@@ -266,7 +266,16 @@ def templates_for_item(item_code: str | None = None) -> list[str]:
 		fields=["parent"],
 		distinct=True,
 	)
-	return sorted({r.parent for r in rows})
+	names = sorted({r.parent for r in rows})
+	if not names:
+		return []
+	# Punto 4: excluir plantillas DESHABILITADAS de las sugerencias automáticas del configurador. No afecta
+	# propuestas históricas (sus secciones ya están materializadas); solo oculta la plantilla para nuevas
+	# selecciones. Reactivable (enabled=1 vuelve a ofrecerla).
+	enabled = set(
+		frappe.get_all("Proposal Template", filters={"name": ["in", names], "enabled": 1}, pluck="name")
+	)
+	return [n for n in names if n in enabled]
 
 
 # --- Resolución del perfil de captura --------------------------------------------------------
