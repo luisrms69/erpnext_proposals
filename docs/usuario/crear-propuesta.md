@@ -41,6 +41,10 @@ Seleccionar el template que corresponde al tipo de proyecto. Determina qué secc
 - Bolsa de Horas Soporte — para contratos de soporte o asesoría
 - O cualquier template personalizado que se haya creado
 
+El selector solo ofrece plantillas **habilitadas**. Una plantilla puede marcarse como inhabilitada (campo
+**Habilitado** en Proposal Template) para retirarla de nuevas propuestas sin borrarla; esto **no** afecta a
+las propuestas históricas que ya la usaron (su contenido quedó copiado) y puede reactivarse en cualquier momento.
+
 **Secciones opcionales** *(opcional)*
 
 Algunos templates incluyen **secciones opcionales** que **no** aparecen por defecto y se activan solo
@@ -176,6 +180,11 @@ la Cotización está en **Borrador**:
   sección puedes colocarla **antes o después** de esa tabla según dónde la sueltes.
 - **Agregar / eliminar**: usar los botones estándar de la tabla. Una sección agregada a mano (sin vínculo
   a una Sección maestra) es válida y también se incluye.
+- **Agregar desde biblioteca**: el botón **«Agregar desde biblioteca»** (sobre la tabla, solo en Borrador)
+  permite elegir una **Sección** del catálogo (solo las habilitadas) e incorporarla como una **copia
+  editable** a esta propuesta. La copia es independiente del maestro: editarla aquí no modifica el catálogo,
+  y cambios posteriores en la Sección maestra no se propagan a esta propuesta. Tras agregarla, ajusta su
+  **Título**, **Contenido**, posición (reordenando) y salto de página como cualquier otra fila.
 
 Los cambios son propios de esta propuesta y no modifican el catálogo maestro. Ni la **Vista previa** ni
 el **PDF** re-generan las secciones desde la plantilla: son de solo lectura sobre lo que editaste. Al

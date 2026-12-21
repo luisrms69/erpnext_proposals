@@ -1,12 +1,34 @@
 # CONTINUITY.md — erpnext_proposals
 
-**Fecha:** 2026-12-19
-**Rama activa:** `feat/configurador-asistente-inicial` (base `upstream/version-16` = v0.44.0 → objetivo **v0.45.0**, MINOR)
-**Tarea actual:** UX del configurador de insumos externos + costo por vigencia de la cotización + «Descripción general del producto» (Property Setter) + retiro del mecanismo provisional de clasificación.
+**Fecha:** 2026-12-20
+**Rama activa:** `feature/print-universal` (base `upstream/version-16` = v0.45.0 → objetivo **v0.46.0**, MINOR)
+**Tarea actual:** habilitación de plantillas (`enabled`), incorporación de secciones desde biblioteca y filtros declarativos nativos (`link_filters`) en los selectores.
 
 ---
 
-## PR actual — v0.45.0 (`feat/configurador-asistente-inicial`)
+## PR actual — v0.46.0 (`feature/print-universal`)
+
+Commit:
+- `b0cb1f7` — `enabled` en Proposal Template (inhabilitar una plantilla sin borrarla ni afectar las
+  propuestas históricas; reactivable); el configurador (`templates_for_item`) excluye las deshabilitadas de
+  sus sugerencias; `link_filters` nativos en `proposal_template` (enabled=1) y `proposal_print_format`
+  (doc_type=Quotation, disabled=0) retirando el `set_query` JS redundante (se conserva la validación de
+  servidor y el aviso de referencia obsoleta); botón «Agregar desde biblioteca» en la tabla de secciones
+  (snapshot editable e independiente del maestro); doc de usuario actualizada; bump 0.45.0 → 0.46.0.
+
+Suite completa **1063 OK** (site de pruebas migrado). Motor de render/PDF y formatos existentes intactos.
+
+**Fuera de este PR (decisión del usuario):** el Print Format «Propuesta Universal» **no** se incluye en el
+app — un app no distribuye Print Formats; van en el **pack privado de cada empresa**. Su JSON independiente
+se conserva en `/home/erpnext/Descargas/Propuesta_Universal.print_format.json` y su instalación se documenta
+en el procedimiento privado de despliegue. Validación de logos (Company/Customer) y DFP External Storage:
+pendiente para staging.
+
+> El contexto previo (v0.45.0 y anteriores) se conserva abajo como historial.
+
+---
+
+## PR actual — v0.45.0 (`feat/configurador-asistente-inicial`) — historial
 
 Commits:
 - `fec452e` — asistente comercial visual, UX de configuradores y presentación de la Evaluación Económica.

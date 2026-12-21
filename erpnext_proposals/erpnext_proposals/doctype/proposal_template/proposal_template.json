@@ -7,6 +7,7 @@
  "engine": "InnoDB",
  "field_order": [
   "template_name",
+  "enabled",
   "description",
   "print_format",
   "sow_print_format",
@@ -24,6 +25,14 @@
    "label": "Template Name",
    "reqd": 1,
    "unique": 1
+  },
+  {
+   "default": "1",
+   "description": "Si está inactivo, la plantilla no se ofrece en los selectores ni en las sugerencias del configurador. No afecta propuestas existentes ni sus snapshots (solo oculta la plantilla para nuevas selecciones). Reactivable.",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Habilitado"
   },
   {
    "fieldname": "description",

@@ -472,6 +472,10 @@ frappe.ui.form.on("Quotation", {
 			});
 		}
 
+		// Punto 4: el filtro de habilitación de `proposal_template` (enabled=1) y de `proposal_print_format`
+		// (doc_type=Quotation, disabled=0) se declara de forma NATIVA en `link_filters` del Custom Field
+		// (fixtures/custom_field.json) → se refleja en el filtro nativo del selector. Sin set_query en JS.
+
 		// Sincronizar alcance desde catálogo: solo en Borrador (docstatus=0) — documento editable
 		if (
 			!frm.is_new() &&
@@ -516,6 +520,22 @@ frappe.ui.form.on("Quotation", {
 				__("Agregar paquete de alcance"),
 				() => open_scope_package_dialog(frm),
 				__("Propuesta")
+			);
+		}
+
+		// Punto 3: botón de BIBLIOTECA directamente en la tabla de secciones (grid nativo), donde el vendedor
+		// edita el contenido — más visible que un botón agrupado. Copia un SNAPSHOT editable (título/
+		// contenido/posición/salto de página) e INDEPENDIENTE del maestro (mismo modelo que la
+		// materialización). Conserva la restricción de edición existente (solo Borrador). grid.add_custom_button
+		// deduplica internamente por etiqueta.
+		if (
+			frm.doc.docstatus === 0 &&
+			frm.doc.workflow_state === "Borrador" &&
+			frm.fields_dict.proposal_sections
+		) {
+			frm.fields_dict.proposal_sections.grid.add_custom_button(
+				__("Agregar desde biblioteca"),
+				() => open_library_section_dialog(frm)
 			);
 		}
 
@@ -800,9 +820,9 @@ frappe.ui.form.on("Quotation", {
 			console.error("proposal_optional_sections selector error:", e);
 		}
 
-		// Campo Link `proposal_print_format`: MISMA query central de elegibilidad que Proposal Template
-		// (solo Print Formats de Quotation, no deshabilitados). No se toca el selector estándar de impresión.
-		erpnext_proposals.print_format.set_query(frm, "proposal_print_format");
+		// Campo Link `proposal_print_format`: la elegibilidad (doc_type=Quotation, disabled=0) se declara
+		// de forma NATIVA en `link_filters` del Custom Field → se refleja en el filtro nativo del selector.
+		// La validación de servidor y el aviso de referencia obsoleta siguen vigentes (warn_if_obsolete).
 	},
 });
 
@@ -951,6 +971,86 @@ function apply_financing_disclosure(frm, ev) {
 	if (!has_capex && frm.doc.proposal_financing_enabled) {
 		frm.set_value("proposal_financing_enabled", 0);
 	}
+}
+
+// ─────────────────────────── Biblioteca de secciones — Punto 3 ───────────────────────────
+// Diálogo de ayuda para incorporar una Proposal Section HABILITADA al contenido narrativo de la
+// propuesta (`proposal_sections`). Copia un SNAPSHOT (título + contenido efectivos) a una fila propia de
+// la Quotation: desde ese momento es dato de la Quotation (editable en «Contenido de propuesta»:
+// título/contenido/posición/salto de página) e INDEPENDIENTE del maestro — cambios posteriores en la
+// Section maestra NO se propagan (mismo modelo que la materialización desde Template). Usa componentes
+// NATIVOS (Link + Check); no crea un editor propio. La `sequence` por defecto ubica la sección en el
+// bloque narrativo (antes de la frontera de Inversión en 500); el vendedor puede ajustarla luego.
+function open_library_section_dialog(frm) {
+	const d = new frappe.ui.Dialog({
+		title: __("Agregar sección de biblioteca"),
+		fields: [
+			{
+				fieldname: "proposal_section",
+				fieldtype: "Link",
+				options: "Proposal Section",
+				label: __("Sección de biblioteca"),
+				reqd: 1,
+				description: __(
+					"Solo secciones habilitadas. Se copia una versión editable; el maestro no se modifica."
+				),
+				get_query: () => ({ filters: { enabled: 1 } }),
+			},
+			{
+				fieldname: "page_break_before",
+				fieldtype: "Check",
+				label: __("Salto de página antes"),
+			},
+		],
+		primary_action_label: __("Agregar"),
+		primary_action: (values) => {
+			const section = values.proposal_section;
+			if (!section) return;
+			frappe.db
+				.get_value("Proposal Section", section, [
+					"title",
+					"section_name",
+					"content",
+					"is_executive_summary",
+				])
+				.then((r) => {
+					const s = (r && r.message) || {};
+					if (!s.content) {
+						frappe.show_alert({
+							message: __("La sección '{0}' no tiene contenido.", [section]),
+							indicator: "orange",
+						});
+						return;
+					}
+					const rows = frm.doc.proposal_sections || [];
+					// Ubicar en el bloque narrativo: justo después de la última sección antes de la
+					// frontera de Inversión (sequence 500). Clamp por debajo de 500. El usuario puede ajustar.
+					const narrative_max = rows
+						.map((x) => x.sequence || 0)
+						.filter((n) => n < 500)
+						.reduce((m, n) => Math.max(m, n), 0);
+					const next_seq = Math.min(narrative_max + 10, 490);
+					frm.add_child("proposal_sections", {
+						proposal_section: section,
+						title: s.title || s.section_name || section,
+						content: s.content,
+						hide_title: 0,
+						page_break_before: values.page_break_before ? 1 : 0,
+						sequence: next_seq,
+						is_executive_summary: 0,
+					});
+					frm.refresh_field("proposal_sections");
+					d.hide();
+					frappe.show_alert({
+						message: __(
+							"Sección agregada. Edítala en «Contenido de propuesta» y guarda."
+						),
+						indicator: "green",
+					});
+				});
+		},
+	});
+	d.show();
 }
 
 // ─────────────────────────── Paquetes de alcance — UX (issue #55) ───────────────────────────
