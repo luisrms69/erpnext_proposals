@@ -89,6 +89,42 @@ def _ensure_shared_masters() -> None:
 			frappe.get_doc(
 				{"doctype": "Party Type", "party_type": party_type, "account_type": account_type}
 			).insert(ignore_permissions=True)
+	_ensure_base_exchange_rates()
+
+
+def _ensure_base_exchange_rates() -> None:
+	"""Siembra tipos de cambio DETERMINISTAS entre la moneda global por defecto de ERPNext (INR en un
+	`bench new-site` sin Setup Wizard) y la moneda de la Company de pruebas (MXN).
+
+	Por qué: ERPNext nativo resuelve la moneda de objetos auxiliares (Supplier/Employee/Salary sin
+	`default_currency`) a la **moneda global por defecto** (INR). En operaciones contra la Company MXN
+	(p. ej. `make_purchase_order` desde una Material Request, o el costeo de Timesheet) eso exige un tipo
+	de cambio INR↔MXN que un **site fresco de CI no tiene** (sin Setup Wizard ni acceso al proveedor FX
+	online), y la operación falla con «No exchange rate ... INR to MXN». En un site de dev ya existe (o se
+	auto-obtiene), por lo que el hueco solo aparece en CI y de forma intermitente.
+
+	Rate = 1.0 con fecha antigua: estos cruces son **espurios** (los escenarios son MXN-nativos o de pura
+	identidad), por lo que un rate 1.0 preserva los importes numéricos y NO altera ninguna aserción; solo
+	provee el registro que ERPNext busca. Idempotente; no toca registros existentes ni los USD↔MXN que
+	otros tests crean con rates reales."""
+	for from_cur, to_cur in (("INR", TEST_COMPANY_CURRENCY), (TEST_COMPANY_CURRENCY, "INR")):
+		if from_cur == to_cur:
+			continue
+		if not frappe.db.exists("Currency", from_cur) or not frappe.db.exists("Currency", to_cur):
+			continue
+		if frappe.db.exists(
+			"Currency Exchange", {"from_currency": from_cur, "to_currency": to_cur, "date": "2000-01-01"}
+		):
+			continue
+		frappe.get_doc(
+			{
+				"doctype": "Currency Exchange",
+				"from_currency": from_cur,
+				"to_currency": to_cur,
+				"exchange_rate": 1.0,
+				"date": "2000-01-01",
+			}
+		).insert(ignore_permissions=True)
 
 
 def get_test_item_group() -> str:
