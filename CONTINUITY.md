@@ -1,8 +1,36 @@
 # CONTINUITY.md — erpnext_proposals
 
-**Fecha:** 2026-12-20
-**Rama activa:** `feature/print-universal` (base `upstream/version-16` = v0.45.0 → objetivo **v0.46.0**, MINOR)
-**Tarea actual:** habilitación de plantillas (`enabled`), incorporación de secciones desde biblioteca y filtros declarativos nativos (`link_filters`) en los selectores.
+**Fecha:** 2026-12-22
+**Rama activa:** `feat/inc09-panel-horas` (base `upstream/version-16` = v0.46.0 → objetivo **v0.47.0**, MINOR)
+**Tarea actual:** cierre de la prueba funcional integral del configurador comercial + motor económico: Inc-01/02/05/09, Inc-13 (independencia de plazos por componente) e Inc-03 (renovaciones NCE).
+
+---
+
+## PR actual — v0.47.0 (`feat/inc09-panel-horas`)
+
+Commits:
+- `e89fdbb` — Inc-01 (familias = hijos de la raíz comercial + item query por subárbol), Inc-02 (tarjeta «Cotizador
+  Microsoft» en el asistente + exclusión de Microsoft del selector convencional + mockup «Crear nuevo producto»
+  deshabilitado), Inc-05 (plantilla por Item Group con precedencia Item>grupo directo>ancestro; campo `item_group` en
+  Proposal Template Item; disparador único `Quotation Item.item_code`), Inc-09 (panel de horas).
+- `4637f6d` — Inc-13 (duración individual por línea dirige ingreso/costo/mano de obra; captura por línea sin pisar el
+  plazo general; `_scope_effort` por componente con fallback), Inc-03 (renovaciones NCE en `procurement_occurrences`,
+  canal `nce`, Tasks de control sin OC automática), fix regresión de perfil de captura (`_wizDispatch` por grupo real),
+  guard de conciliación (ítem repetido con labor → aviso claro), `apply_line_commitment_exception`, docs.
+- bump `0.46.0 → 0.47.0` + CONTINUITY (este commit).
+
+**Validación GUI (usuario, SAL-QTN real):** motor económico, excepciones comerciales e independencia de plazos por
+componente (60/36/18/48) VALIDADOS. Tests por impacto verdes (economic_calendar 135, procurement_continuity 9,
+auto_project 20, capture 10, configurator 15).
+
+**Dependencia cross-repo:** Inc-02/03/05 dependen de **acti_customs** (hook opcional `proposal_capture_profiles` +
+cambios del Cotizador Microsoft). Orden de integración: **erpnext_proposals primero**, luego acti_customs (que invoca
+`apply_line_commitment_exception` y degrada sin error si erpnext_proposals no está). Ver PR de acti_customs (v0.8.0).
+
+**Pendiente de contenido (no de motor):** Print Format comercial (comunicar duraciones, ocultar códigos internos,
+Microsoft en inglés, limpiar texto de prueba) — vive en el pack privado, fuera del repo.
+
+> El contexto previo (v0.46.0 y anteriores) se conserva abajo como historial.
 
 ---
 

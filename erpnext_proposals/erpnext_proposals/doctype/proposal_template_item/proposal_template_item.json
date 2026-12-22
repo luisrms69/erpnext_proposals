@@ -6,16 +6,17 @@
  "engine": "InnoDB",
  "field_order": [
   "item",
-  "item_name"
+  "item_name",
+  "item_group"
  ],
  "fields": [
   {
+   "description": "Item concreto al que aplica la plantilla. Deja vacío si usas Grupo de artículos.",
    "fieldname": "item",
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Item",
-   "options": "Item",
-   "reqd": 1
+   "options": "Item"
   },
   {
    "fetch_from": "item.item_name",
@@ -24,6 +25,14 @@
    "in_list_view": 1,
    "label": "Item Name",
    "read_only": 1
+  },
+  {
+   "description": "Grupo de artículos al que aplica la plantilla (hereda a sus descendientes). Alternativa a Item; usa uno u otro.",
+   "fieldname": "item_group",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Item Group",
+   "options": "Item Group"
   }
  ],
  "istable": 1,

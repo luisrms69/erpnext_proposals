@@ -2,7 +2,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate
+from frappe.utils import add_days, add_months, cint, getdate
 
 from erpnext_proposals.erpnext_proposals.utils.permissions import assert_can_manage_proposals
 from erpnext_proposals.erpnext_proposals.utils.phase import phase_sequence
@@ -480,28 +480,78 @@ def procurement_occurrences(quotation) -> list:
 	for ri in quotation.get("required_items") or []:
 		if not ri.item or ri.name in scope_source_rows or ri.item in scope_item_codes:
 			continue
-		# Solo el canal `material_request` genera aprovisionamiento aquí. Se EXCLUYEN: `sales_order` (producto
-		# vendido → compra por la cadena nativa OV → OC, evita duplicar) y `nce` (licenciamiento Microsoft →
-		# flujo especializado acti_customs). `None`/vacío = compat. legacy de insumos externos → material_request.
+		# Canales que generan aprovisionamiento OPERATIVO aquí:
+		#  - `material_request` (o `None`/vacío legacy): insumo externo → UNA actividad «Aprovisionar» en Mes 0.
+		#  - `nce` (Inc-03, licenciamiento Microsoft): suscripción → aprovisionamiento inicial + RENOVACIONES
+		#    (meses 0, term, 2·term… según la duración contractual y el término de la suscripción). Es solo
+		#    seguimiento operativo (hours=0, SIN costo, SIN generar OC automática): la periodicidad de COMPRA/
+		#    renovación es independiente de la de pago/facturación.
+		# Se EXCLUYE `sales_order` (producto vendido → compra por la cadena nativa OV → OC; evita duplicar).
 		channel = ri.get("provisioning_channel")
-		if channel and channel != "material_request":
+		if channel == "sales_order":
+			continue
+		if channel and channel not in ("material_request", "nce"):
 			continue
 		item_name = frappe.db.get_value("Item", ri.item, "item_name") or ri.item
-		out.append(
-			{
-				"source_row": ri.name,
-				"item_code": ri.item,
-				"subject": _("Aprovisionar") + f" — {item_name}",
-				"qty": ri.qty,
-				"uom": ri.uom,
-				# Identidad particular del componente (ADR-0038) para la actividad y la compra nativa.
-				"manufacturer": ri.get("manufacturer"),
-				"manufacturer_part_no": ri.get("manufacturer_part_no"),
-				"supplier": ri.get("supplier"),
-				"description": ri.get("description"),
-			}
-		)
+		common = {
+			"source_row": ri.name,
+			"item_code": ri.item,
+			"qty": ri.qty,
+			"uom": ri.uom,
+			# Identidad particular del componente (ADR-0038) para la actividad y la compra nativa.
+			"manufacturer": ri.get("manufacturer"),
+			"manufacturer_part_no": ri.get("manufacturer_part_no"),
+			"supplier": ri.get("supplier"),
+			"description": ri.get("description"),
+		}
+		offsets = _nce_renewal_offsets(quotation, ri) if channel == "nce" else [0]
+		total = len(offsets)
+		for idx, month in enumerate(offsets):
+			if month == 0:
+				subject = _("Aprovisionar") + f" — {item_name}"
+			else:
+				subject = (
+					_("Renovar")
+					+ f" — {item_name} ("
+					+ _("renovación {0}/{1}, mes {2}").format(idx + 1, total, month)
+					+ ")"
+				)
+			out.append(
+				{
+					**common,
+					"subject": subject,
+					"period_month": month,
+					"renewal_index": idx,
+					"renewal_count": total,
+				}
+			)
 	return out
+
+
+def _nce_renewal_offsets(quotation, ri) -> list:
+	"""Meses (relativos al inicio del proyecto) en los que una suscripción NCE requiere compra/renovación
+	(Inc-03): ``[0, term, 2·term, …]`` dentro de la DURACIÓN contractual, donde ``term`` = término de la
+	suscripción del SKU (``Item.proposal_commitment_months``, p. ej. P1Y→12) y la duración = compromiso de
+	la línea vendida de origen (o del propio Required Item), con respaldo en el plazo del documento.
+
+	La periodicidad de RENOVACIÓN (recompra del SKU) es INDEPENDIENTE de la de pago/facturación. Ej.: SKU
+	P1Y (term=12) contratado 36 meses → ``[0, 12, 24]`` (3 compromisos). Si ``term`` ≥ duración o falta
+	información → ``[0]`` (solo aprovisionamiento inicial)."""
+	term = cint(frappe.db.get_value("Item", ri.item, "proposal_commitment_months"))
+	duration = 0
+	if ri.get("requirement_kind") == "sold_mirror" and ri.get("source_item_row"):
+		src = next(
+			(it for it in (quotation.get("items") or []) if it.name == ri.get("source_item_row")), None
+		)
+		if src:
+			duration = cint(src.get("proposal_commitment_months"))
+	if not duration:
+		duration = cint(ri.get("commitment_months"))
+	if not duration:
+		duration = cint(quotation.get("proposal_contract_term_months"))
+	if term > 0 and duration > term:
+		return list(range(0, duration, term))
+	return [0]
 
 
 def _procurement_task_description(act: dict) -> str:
@@ -740,15 +790,25 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	for act in procurement_occurrences(quotation):
 		source_row = act["source_row"]
 		parent = _item_parent_task(source_row, act["item_code"])
+		# Idempotente por (project, source_row, subject, is_group=0): el `subject` distingue el aprovisionamiento
+		# inicial de cada RENOVACIÓN NCE (Inc-03), así varias ocurrencias del mismo renglón NO se colapsan en una.
 		if frappe.db.get_value(
 			"Task",
-			{"project": project.name, "source_quotation_item_row": source_row, "is_group": 0},
+			{
+				"project": project.name,
+				"source_quotation_item_row": source_row,
+				"is_group": 0,
+				"subject": act["subject"],
+			},
 			"name",
 		):
 			counters["tasks_skipped"] += 1
 			continue
 		from erpnext_proposals.erpnext_proposals.utils.quotation import _operative_assignee_for_item
 
+		# Fecha de compromiso = inicio del Project + offset del periodo (renovaciones en meses 0, term, 2·term…).
+		base_start = project.get("expected_start_date")
+		exp_start = add_months(base_start, act.get("period_month") or 0) if base_start else None
 		proc_task = frappe.get_doc(
 			{
 				"doctype": "Task",
@@ -757,7 +817,7 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 				"parent_task": parent,
 				"is_group": 0,
 				"expected_time": 0,
-				"exp_start_date": project.get("expected_start_date") or None,
+				"exp_start_date": exp_start,
 				"description": _procurement_task_description(act),
 				"status": "Open",
 				"source_quotation": quotation.name,

@@ -23,6 +23,19 @@ frappe.ui.form.on("Quotation", {
 	},
 });
 
+// Inc-05: sugerir la plantilla también cuando el artículo se incorpora por una vía DISTINTA al asistente
+// (grilla nativa o Cotizador Microsoft, que dispara el evento nativo `item_code` del renglón). Reutiliza
+// EXACTAMENTE el mismo mecanismo (_suggest_template → templates_for_item, que ya resuelve Item + Item Group
+// con herencia). Respeta la selección previa (no sobrescribe) y solo actúa en Borrador. No modifica
+// acti_customs: engancha el evento nativo del renglón.
+frappe.ui.form.on("Quotation Item", {
+	item_code(frm, cdt, cdn) {
+		if (frm.doc.docstatus !== 0 || frm.doc.proposal_template) return;
+		const row = locals[cdt] && locals[cdt][cdn];
+		if (row && row.item_code) CFG._suggest_template(frm, row.item_code);
+	},
+});
+
 // Auto-apertura del asistente en una Quotation NUEVA, con guardas (no interferir con Frappe CRM ni con
 // la precarga asíncrona de `erpnext_quotation_prefill.js`, no reabrir en cada refresh, no en existentes).
 CFG._maybeAutoOpenWizard = function (frm) {
@@ -137,6 +150,7 @@ CFG.openWizard = function (frm) {
 			}),
 		},
 		{ fieldtype: "HTML", fieldname: "families" },
+		{ fieldtype: "HTML", fieldname: "new_product_mock" },
 	];
 
 	CFG._wizFamily = ""; // familia activa para acotar el Link de producto
@@ -155,7 +169,7 @@ CFG.openWizard = function (frm) {
 				return;
 			}
 			await CFG._wizApplyHeader(frm, d);
-			CFG._wizDispatch(frm, d, item, CFG._wizFamily);
+			CFG._wizDispatch(frm, d, item);
 		},
 		secondary_action_label: __("Omitir (captura nativa)"),
 		secondary_action: () => d.hide(),
@@ -186,6 +200,30 @@ CFG.openWizard = function (frm) {
 	frappe
 		.call({ method: TPL + ".commercial_families", args: { company: frm.doc.company } })
 		.then((r) => CFG._renderFamilyCards(frm, d, (r && r.message) || []));
+	CFG._renderNewProductMock(d);
+};
+
+// Mockup visual (Inc-02, ajuste 2): tarjeta DESHABILITADA «Crear nuevo producto», con la misma estética de
+// la creación de insumos externos (ep-act-card). NO implementa creación de productos: es solo presentación,
+// no reacciona al click y lleva la nota «Por confirmar con el cliente» (decisión pendiente con el cliente).
+CFG._renderNewProductMock = function (d) {
+	CFG._injectFamStyle();
+	const $w = d.fields_dict.new_product_mock.$wrapper;
+	const accent = "hsl(262,62%,52%)";
+	const chip = "hsla(262,70%,55%,.16)";
+	$w.html(
+		`<div class="ep-act-grid" style="margin-top:12px">` +
+			`<div class="ep-act-card" aria-disabled="true" title="${__(
+				"Por confirmar con el cliente"
+			)}" ` +
+			`style="--fam-accent:${accent};--fam-chip:${chip};opacity:.55;cursor:not-allowed;pointer-events:none">` +
+			`<div class="ep-act-ico">➕</div>` +
+			`<div class="ep-act-txt"><span class="ep-act-name">${__(
+				"Crear nuevo producto"
+			)}</span>` +
+			`<span class="ep-act-desc">${__("Por confirmar con el cliente")}</span></div></div>` +
+			`</div>`
+	);
 };
 
 // Sincroniza al documento, por los campos/handlers NATIVOS, el contexto comercial capturado en el
@@ -216,21 +254,42 @@ CFG._wizApplyHeader = function (frm, d) {
 };
 
 // Despacho: reutiliza resolve_profile + CFG.dispatch (configuradores especializados + _claim_item_row).
-CFG._wizDispatch = function (frm, d, item_code, item_group) {
+// El PERFIL DE CAPTURA se resuelve SIEMPRE por el GRUPO REAL del Item (resolve_capture_profile lo deriva de
+// `item_code` cuando no se pasa item_group y sube por sus ancestros). NO se pasa la familia seleccionada: tras
+// Inc-01 las familias son los grupos de PRIMER NIVEL (sin perfil), y pasarlas hacía que la resolución subiera
+// desde el nivel equivocado y cayera a Convencional (regresión de servicio_profesional/bolsa_horas). Pasar
+// vacío restaura el comportamiento original (igual que la búsqueda directa, que nunca se rompió).
+CFG._wizDispatch = function (frm, d, item_code) {
 	frappe
 		.call({
 			method: M + ".resolve_profile",
-			args: { item_code, item_group: item_group || "", company: frm.doc.company },
+			args: { item_code, item_group: "", company: frm.doc.company },
 		})
 		.then((r) => {
 			d.hide();
-			CFG.dispatch(frm, item_code, item_group || "", (r && r.message) || {});
+			CFG.dispatch(frm, item_code, "", (r && r.message) || {});
 		});
 };
 
 // Al elegir familia: 1 producto elegible → despacha directo; varios → acota el Link nativo a esa familia.
 CFG._wizPickFamily = async function (frm, d, family) {
 	if (!family) return;
+	// Inc-02: catálogo externo (p. ej. Cotizador Microsoft) → abre su propio cotizador en vez de listar SKU.
+	// Reutiliza EXACTAMENTE el despacho `externo` existente (CFG.dispatch → client_handler registrado);
+	// el asistente no conoce el catálogo, solo enruta al handler que declaró la app integradora.
+	if (family.external && family.client_handler) {
+		await CFG._wizApplyHeader(frm, d);
+		d.hide();
+		CFG.dispatch(frm, "", family.name, {
+			profile: "externo",
+			handler: {
+				client_handler: family.client_handler,
+				item_group: family.name,
+				label: family.label,
+			},
+		});
+		return;
+	}
 	try {
 		const r = await frappe.call({
 			method: TPL + ".commercial_sales_item_query",
@@ -245,7 +304,7 @@ CFG._wizPickFamily = async function (frm, d, family) {
 		const items = (r && r.message) || [];
 		if (items.length === 1) {
 			await CFG._wizApplyHeader(frm, d);
-			CFG._wizDispatch(frm, d, items[0][0], family.name);
+			CFG._wizDispatch(frm, d, items[0][0]);
 			return;
 		}
 		// Varios: acota el control NATIVO de producto a la familia y enfoca (sin pasos intermedios extra).
@@ -313,6 +372,7 @@ CFG._injectFamStyle = function () {
 CFG._famEmoji = function (name, idx) {
 	const n = (name || "").toLowerCase();
 	const map = [
+		[/cotizador/, "🧮"],
 		[/hora|bolsa/, "⏱️"],
 		[/licenc|software|suscrip/, "🔑"],
 		[/consultor|asesor/, "🧠"],
@@ -674,7 +734,8 @@ CFG.capture_products = function (frm, item_group, item_code, item_name) {
 	});
 	const addFn = async () => {
 		if (!(await CFG._add_product_line(frm, item_code, d))) return false; // error → no cierra
-		CFG._suggest_template(frm, item_code);
+		// La sugerencia de plantilla la dispara el handler nativo `Quotation Item.item_code` (Inc-05, disparador
+		// único); `_add_product_line` ya ejecutó ese evento al incorporar la línea. No se invoca aquí (evita doble).
 		frappe.show_alert({
 			message: __("«{0}» agregado a la propuesta.", [item_name || item_code]),
 			indicator: "green",
@@ -742,10 +803,12 @@ CFG._autofill_cost_center = function (frm) {
 // Template(s) por su tabla `template_items`. NUNCA sobrescribe una plantilla ya elegida: única → se
 // aplica; varias → el vendedor elige (sin imponer).
 CFG._suggest_template = function (frm, item_code) {
-	if (frm.doc.proposal_template || !item_code) return;
+	// `__ep_tpl_prompting`: evita abrir un segundo prompt mientras uno está en pantalla (varios artículos
+	// incorporados seguidos — p. ej. por el cotizador — podrían dispararlo más de una vez).
+	if (frm.doc.proposal_template || !item_code || frm.__ep_tpl_prompting) return;
 	frappe.call({ method: TPL + ".templates_for_item", args: { item_code } }).then((r) => {
 		const tpls = (r && r.message) || [];
-		if (!tpls.length || frm.doc.proposal_template) return;
+		if (!tpls.length || frm.doc.proposal_template || frm.__ep_tpl_prompting) return;
 		if (tpls.length === 1) {
 			frm.set_value("proposal_template", tpls[0]);
 			frappe.show_alert({
@@ -754,7 +817,8 @@ CFG._suggest_template = function (frm, item_code) {
 			});
 			return;
 		}
-		frappe.prompt(
+		frm.__ep_tpl_prompting = true;
+		const pd = frappe.prompt(
 			[
 				{
 					fieldtype: "Select",
@@ -769,6 +833,8 @@ CFG._suggest_template = function (frm, item_code) {
 			__("Varias plantillas aplican a este producto"),
 			__("Usar plantilla")
 		);
+		// Libera el guard tanto si el vendedor confirma como si cancela (cierra el diálogo).
+		if (pd) pd.onhide = () => (frm.__ep_tpl_prompting = false);
 	});
 };
 
@@ -840,7 +906,7 @@ CFG._capPanel = function (headerText, innerHtml) {
 		`${innerHtml}</div>`
 	);
 };
-CFG._render_activity_list = function (d, field, list) {
+CFG._render_activity_list = function (d, field, list, onAfterChange) {
 	const $w = d.fields_dict[field].$wrapper;
 	if (!list.length) {
 		$w.html(
@@ -848,6 +914,7 @@ CFG._render_activity_list = function (d, field, list) {
 				"Sin actividades aún."
 			)}</div>`
 		);
+		if (onAfterChange) onAfterChange();
 		return;
 	}
 	const totalH = list.reduce((s, a) => s + flt(a.estimated_hours), 0);
@@ -879,7 +946,74 @@ CFG._render_activity_list = function (d, field, list) {
 	);
 	$w.find("[data-rm]").on("click", function () {
 		list.splice(cint($(this).attr("data-rm")), 1);
-		CFG._render_activity_list(d, field, list);
+		CFG._render_activity_list(d, field, list, onAfterChange);
+	});
+	if (onAfterChange) onAfterChange();
+};
+
+// Inc-09 — Panel dinámico de horas (SOLO presentación): horas totales, duración, promedio h/mes y costo
+// total estimado. No persiste, no cambia la semántica de captura ni el motor económico; el costo lo
+// devuelve AGREGADO el endpoint read-only estimate_service_cost (no expone tarifas por categoría).
+CFG._render_service_summary = function (frm, d, activities) {
+	const fd = d.fields_dict.hours_summary;
+	if (!fd) return;
+	const $w = fd.$wrapper;
+	const totalH = (activities || []).reduce((s, a) => s + flt(a.estimated_hours), 0);
+	const months = cint(d.get_value("contract_term_months"));
+	const avg = months > 0 ? totalH / months : 0;
+	const f2 = (n) => frappe.format(n, { fieldtype: "Float", precision: 2 });
+	const cur = frm.doc.currency || "";
+	const panel = (costTxt, note) =>
+		CFG._capPanel(
+			__("Resumen de horas"),
+			`<table class="table table-sm" style="margin:0;background:#f8fafd;">` +
+				`<tr><td>${__("Horas totales")}</td><td class="text-right"><b>${f2(
+					totalH
+				)} h</b></td></tr>` +
+				`<tr><td>${__("Duración (meses)")}</td><td class="text-right">${
+					months || "—"
+				}</td></tr>` +
+				`<tr><td>${__("Promedio horas/mes")}</td><td class="text-right">${
+					months > 0 ? f2(avg) + " h" : "—"
+				}</td></tr>` +
+				`<tr><td>${__(
+					"Costo total estimado"
+				)}</td><td class="text-right">${costTxt}</td></tr>` +
+				`</table>` +
+				(note
+					? `<div class="text-muted small" style="padding:4px 2px;">${note}</div>`
+					: "")
+		);
+	const hasGrades = (activities || []).some((a) => a.grade && flt(a.estimated_hours) > 0);
+	if (!hasGrades || !frm.doc.company) {
+		$w.html(panel("—", ""));
+		return;
+	}
+	$w.html(panel(`<span class="text-muted">${__("calculando…")}</span>`, ""));
+	frappe.call({
+		method: "erpnext_proposals.erpnext_proposals.utils.configurator.estimate_service_cost",
+		args: {
+			company: frm.doc.company,
+			activities: JSON.stringify(activities),
+			// Convertir el costo (moneda base) a la moneda de la cotización con el conversion_rate del documento.
+			conversion_rate: flt(frm.doc.conversion_rate) || 1,
+		},
+		callback: (r) => {
+			const m = r.message || {};
+			const cost = flt(m.total_cost);
+			const costTxt = cost
+				? (cur ? frappe.format(cost, { fieldtype: "Currency", options: cur }) : f2(cost)) +
+				  (m.complete === false ? " *" : "")
+				: "—";
+			$w.html(
+				panel(
+					costTxt,
+					m.complete === false
+						? "* " + __("Alguna categoría no tiene costo representativo configurado.")
+						: ""
+				)
+			);
+		},
 	});
 };
 
@@ -942,13 +1076,25 @@ CFG._apply_term_default = function (frm, d) {
 			if (def > 0) d.set_value("contract_term_months", def);
 		});
 };
-CFG._write_contract_term = function (frm, d) {
-	// Escribe el plazo capturado al campo header. _seed_contract_term (en guardado) respeta un valor ya
-	// puesto; así la negociación prevalece. Si queda en 0, no se fuerza (el seed aplicará el default).
+CFG._write_contract_term = function (frm, d, row) {
+	// Inc-13: la duración capturada es la DURACIÓN INDIVIDUAL del componente, NO el plazo general del proyecto.
+	// Se escribe en el campo POR LÍNEA `proposal_commitment_months` del renglón recién incorporado y se marca la
+	// línea como condición comercial: one_time DISTRIBUIDO sobre su propio compromiso (`proposal_distribute_over_term`)
+	// y estado `exception` para que la materialización económica la PRESERVE (no re-derive al término del SKU/doc).
+	// Con eso el motor distribuye INGRESO y COSTO EXTERNO de este componente sobre SU duración (ruta `is_distributed`,
+	// span = compromiso de la línea) sin alterar a las demás líneas. El plazo GENERAL del documento NO se
+	// sobrescribe al incorporar servicios: lo fija el encabezado del proyecto / el seed del servidor.
 	const term = cint(d.get_value("contract_term_months"));
-	if (term > 0 && term !== cint(frm.doc.proposal_contract_term_months)) {
-		frm.set_value("proposal_contract_term_months", term);
-	}
+	if (!(term > 0) || !row) return;
+	const eco = {
+		proposal_commitment_months: term,
+		proposal_distribute_over_term: 1,
+		proposal_economic_behavior: "one_time",
+		proposal_billing_interval: "",
+		proposal_billing_interval_count: 0,
+		proposal_economic_state: "exception",
+	};
+	Object.keys(eco).forEach((k) => frappe.model.set_value(row.doctype, row.name, k, eco[k]));
 };
 
 // --- Configurador de SERVICIO PROFESIONAL -----------------------------------------------------------
@@ -973,9 +1119,9 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			{
 				fieldtype: "Int",
 				fieldname: "contract_term_months",
-				label: __("Plazo contractual (meses)"),
+				label: __("Duración de este componente (meses)"),
 				description: __(
-					"Duración del contrato de la propuesta; alimenta el horizonte de evaluación. Distinta de la periodicidad de facturación y del comportamiento económico."
+					"Duración INDIVIDUAL de este servicio/bolsa: define SU calendario económico (ingresos y costos se distribuyen durante estos meses). Si se deja vacío, el componente usa el plazo general del proyecto. Independiente de la periodicidad de facturación."
 				),
 			},
 			{ fieldtype: "Section Break", label: __("Actividades (perfil profesional + horas)") },
@@ -984,6 +1130,7 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			{ fieldtype: "Section Break" },
 			{ fieldtype: "Button", fieldname: "add_activity", label: __("Agregar actividad") },
 			{ fieldtype: "HTML", fieldname: "activity_list" },
+			{ fieldtype: "HTML", fieldname: "hours_summary" },
 			{
 				fieldtype: "Section Break",
 				label: __("Insumos externos (equipos, capacitación, servicios…)"),
@@ -1009,6 +1156,7 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			const price = flt(d.get_value("price"));
 			if (price) await frappe.model.set_value(row.doctype, row.name, "rate", price);
 			frm.refresh_field("items");
+			CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea (no pisa el plazo general)
 			CFG._add_activities(frm, item_code, activities);
 			CFG._add_externals(frm, externals);
 			CFG._autofill_cost_center(frm);
@@ -1020,8 +1168,8 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			});
 			return false;
 		}
-		CFG._write_contract_term(frm, d);
-		CFG._suggest_template(frm, item_code);
+		// Sugerencia de plantilla: la dispara el handler nativo `item_code` (Inc-05, disparador único), ya
+		// ejecutado al incorporar la línea del servicio más arriba. No se invoca aquí (evita doble invocación).
 		frappe.show_alert({
 			message: __("Servicio agregado a la propuesta."),
 			indicator: "green",
@@ -1036,7 +1184,9 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			return;
 		}
 		activities.push(act);
-		CFG._render_activity_list(d, "activity_list", activities);
+		CFG._render_activity_list(d, "activity_list", activities, () =>
+			CFG._render_service_summary(frm, d, activities)
+		);
 		CFG._clear_activity(d);
 	});
 	// El botón abre el configurador ÚNICO de insumos externos en modo COLLECT: acumula en `externals`
@@ -1047,11 +1197,17 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			onChange: () => CFG._render_external_list(d, externals),
 		});
 	});
-	CFG._render_activity_list(d, "activity_list", activities);
+	CFG._render_activity_list(d, "activity_list", activities, () =>
+		CFG._render_service_summary(frm, d, activities)
+	);
 	CFG._render_external_list(d, externals);
 	d.show();
 	CFG._apply_term_default(frm, d);
 	CFG._wire_grade_status(frm, d);
+	// Inc-09: recalcular el panel de horas al cambiar el plazo + render inicial.
+	d.fields_dict.contract_term_months.df.onchange = () =>
+		CFG._render_service_summary(frm, d, activities);
+	CFG._render_service_summary(frm, d, activities);
 };
 
 // Etiqueta legible del origen del costo externo (espejo del `srclabel` del Print Format de rentabilidad).
@@ -1616,9 +1772,9 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			{
 				fieldtype: "Int",
 				fieldname: "contract_term_months",
-				label: __("Plazo contractual (meses)"),
+				label: __("Duración de este componente (meses)"),
 				description: __(
-					"Duración del contrato de la propuesta; alimenta el horizonte de evaluación. Distinta de la periodicidad de facturación y del comportamiento económico."
+					"Duración INDIVIDUAL de este servicio/bolsa: define SU calendario económico (ingresos y costos se distribuyen durante estos meses). Si se deja vacío, el componente usa el plazo general del proyecto. Independiente de la periodicidad de facturación."
 				),
 			},
 			{
@@ -1671,6 +1827,7 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			await frm.script_manager.trigger("item_code", row.doctype, row.name);
 			await frappe.model.set_value(row.doctype, row.name, "rate", unit_rate);
 			frm.refresh_field("items");
+			CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea (no pisa el plazo general)
 			CFG._add_activities(frm, item_code, profiles);
 			CFG._autofill_cost_center(frm);
 		} catch (e) {
@@ -1681,8 +1838,8 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			});
 			return false;
 		}
-		CFG._write_contract_term(frm, d);
-		CFG._suggest_template(frm, item_code);
+		// Sugerencia de plantilla: la dispara el handler nativo `item_code` (Inc-05, disparador único), ya
+		// ejecutado al incorporar la línea de la bolsa de horas más arriba. No se invoca aquí (evita doble).
 		frappe.show_alert({
 			message: __("Bolsa de horas agregada a la propuesta."),
 			indicator: "green",

@@ -276,6 +276,17 @@ Ver **ADR-0013**.
 
 ---
 
+## Independencia temporal por componente (Inc-13), renovaciones NCE (Inc-03) y guard de conciliación
+
+Extiende el modelo económico (ADR-0018/0028) para que **cada componente conserve su propia duración y calendario**, sin crear mecanismos paralelos ni tocar la conciliación.
+
+- **Duración individual por línea.** Cada línea vendida puede llevar su compromiso en `Quotation Item.proposal_commitment_months` (campo ya existente; precedencia en `economic_calendar._effective_commitment`: **línea → default del Item → plazo del documento**). La captura de **servicio profesional / bolsa de horas** (configurador, `quotation_configurator.js:_write_contract_term`) escribe ese compromiso **en la línea** y marca la condición como **excepción** (`proposal_economic_state=exception`, `proposal_distribute_over_term=1`, one_time) para que `_materialize_row_economic` la **preserve** (no la re-derive). **Ya NO sobrescribe** `proposal_contract_term_months` (plazo general): lo deriva `quotation._seed_contract_term` = **máximo de los compromisos por línea** (default de la Company) solo al crear, y el motor usa `horizonte = max(plazo, max_commitment, …)`.
+- **Distribución por componente.** Ingreso y costo externo de una línea distribuida se reparten sobre su propio compromiso (ruta `is_distributed`, `span = commitment`). La **mano de obra** de una actividad **sin cronograma propio** se distribuye sobre la **duración de su componente** (`economic_calendar._scope_effort`: mapa `item_code → proposal_commitment_months × 30`), con **fallback al plazo general** si la línea no declara duración. Conserva horas/tarifas/costos totales (el reparto preserva el total); no toca recurrencia ni `_assert_reconciled`.
+- **Renovaciones de licenciamiento NCE (Inc-03).** `project.procurement_occurrences` incluye el canal `nce` (antes excluido) y emite **aprovisionamiento inicial + renovaciones** en los meses `[0, term_SKU, 2·term_SKU, …]` dentro de la duración contractual (`_nce_renewal_offsets`: term = `Item.proposal_commitment_months` del SKU; duración = compromiso de la línea vendida de origen). Las Tasks son **anclas operativas** (`expected_time=0`, sin costo ni horas, fecha por mes), **no generan OC automática**; idempotencia por `(project, source_row, subject)`. `sales_order` sigue excluido (compra por OV→OC nativa). La periodicidad de **compra/renovación** (término del SKU) es independiente de la de **pago/facturación**.
+- **Guard de conciliación (ítem repetido con labor).** Si un **mismo Item con mano de obra** aparece en **más de un renglón vendido**, el esfuerzo (agregado por `item_code`) no puede atribuirse sin ambigüedad y el puente APU no conciliaría; `_evaluate_doc` emite un **aviso claro y accionable** (capturar ese componente en **un solo renglón**) en vez de un 417 opaco. No se tocan totales, tolerancias ni `_assert_reconciled`; solo se dispara en esa condición exacta.
+
+---
+
 ## Loader de catálogos
 
 Todo el contenido comercial (genérico o por cliente) se carga con el **loader genérico e idempotente**
