@@ -567,6 +567,33 @@ STATE_INHERITED = "inherited"
 STATE_EXCEPTION = "exception"
 
 
+def apply_line_commitment_exception(row, company, commitment_months) -> bool:
+	"""Inc-03: fija en una línea (Quotation Item, en memoria) una DURACIÓN de licenciamiento contractual que
+	OVERRIDE el término por defecto del SKU, marcándola como **excepción comercial** para que la materialización
+	económica (`_materialize_row_economic`) la PRESERVE en vez de re-derivarla desde el Item en cada guardado.
+
+	Escribe el snapshot económico resuelto del Item (mismo `_resolve_economic` que usa la materialización) con el
+	``commitment_months`` indicado y ``proposal_economic_state = exception``. Pensada para que una app integradora
+	(p. ej. el cotizador Microsoft de acti_customs) capture una duración distinta del término del SKU sin conocer
+	los internals económicos ni crear un mecanismo paralelo. Devuelve ``True`` si se aplicó; ``False`` si no hay
+	Item, el commitment no es positivo, o el Item no resuelve comportamiento económico. No persiste (opera sobre la
+	fila; el guardado posterior la conserva por ser excepción)."""
+	item_code = row.get("item_code")
+	months = cint(commitment_months)
+	if not item_code or months <= 0:
+		return False
+	behavior, interval, count, _source, distribute = _resolve_economic(item_code, company)
+	if not behavior:
+		return False
+	row.set("proposal_economic_behavior", behavior)
+	row.set("proposal_billing_interval", interval or "")
+	row.set("proposal_billing_interval_count", int(count or 0))
+	row.set("proposal_commitment_months", months)
+	row.set("proposal_distribute_over_term", int(bool(distribute)))
+	row.set("proposal_economic_state", STATE_EXCEPTION)
+	return True
+
+
 def _resolve_economic(item_code: str, company: str | None) -> tuple:
 	"""Resuelve condiciones económicas de un Item y su ORIGEN. Fuente única de la precedencia (ADR-0018).
 

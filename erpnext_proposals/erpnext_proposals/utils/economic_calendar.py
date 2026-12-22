@@ -292,6 +292,16 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0, default_durati
 	labor_by_item: dict = {}
 	labor_by_month: dict = {}
 	hours_by_month: dict = {}
+	# Inc-13: duración INDIVIDUAL por componente (días) = `proposal_commitment_months` de la línea vendida x 30.
+	# Una actividad SIN cronograma propio distribuye su esfuerzo sobre la duración de SU componente (por
+	# `item_code`); si el componente no declara duración individual, cae al plazo general (`default_duration_days`).
+	# NO cambia horas/tarifas/costos totales (el reparto conserva el total), ni recurrencia, ni conciliación;
+	# tampoco toca los cronogramas explícitos (offset/duración/hito), que se respetan tal cual.
+	_component_duration_days = {
+		it.item_code: cint(it.get("proposal_commitment_months")) * DAYS_PER_MONTH
+		for it in (doc.get("items") or [])
+		if it.get("item_code") and cint(it.get("proposal_commitment_months")) > 0
+	}
 	for row in doc.get("quotation_scope_items") or []:
 		if not (row.get("include_in_proposal") or row.get("is_internal_cost_task")):
 			continue
@@ -305,8 +315,11 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0, default_durati
 		# hito), se distribuye UNIFORMEMENTE sobre la duración de la propuesta reusando la MISMA regla única
 		# (`_distribute_over_months`). No usa ni exige los campos legacy de cronograma (si hay cronograma
 		# definido, se respeta sin cambios). Conserva horas y costo totales: el reparto preserva el total.
-		if not milestone and dur <= 0 and offset == 0 and default_duration_days > 0:
-			dur = default_duration_days
+		if not milestone and dur <= 0 and offset == 0:
+			# Inc-13: duración individual del componente de esta actividad; fallback al plazo general.
+			_comp_dur = _component_duration_days.get(row.get("item_code")) or default_duration_days
+			if _comp_dur > 0:
+				dur = _comp_dur
 		# Sensibilidad de duración: reescalado temporal in-memory. El offset SIEMPRE escala; la duración solo
 		# escala si es positiva y la actividad no es un hito (piso 1 día). Horas y costo NO se tocan → las
 		# invariantes de total quedan garantizadas por `_distribute_over_months` (conserva el total).
@@ -594,6 +607,28 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		doc, is_frozen, scope_scale, default_duration_days=max(0, cint(term)) * DAYS_PER_MONTH
 	)
 	max_labor_month = max(labor_by_month) if labor_by_month else 0
+
+	# Guard de captura (reconciliación APU): el esfuerzo/mano de obra se agrega por `item_code` (labor_by_item).
+	# Si un MISMO Item con labor aparece en más de un renglón VENDIDO, ese labor no puede atribuirse sin
+	# ambigüedad por renglón y el puente APU no reconcilia. En vez de repartir el costo (lo que distorsionaría
+	# los márgenes por renglón), se exige capturar esos componentes en UN SOLO renglón. Aviso claro y accionable;
+	# NO se tocan totales, tolerancias ni `_assert_reconciled`. Solo se dispara en esa condición exacta.
+	_sold_counts: dict = {}
+	for _it in doc.get("items") or []:
+		if _it.get("item_code"):
+			_sold_counts[_it.item_code] = _sold_counts.get(_it.item_code, 0) + 1
+	_dup_with_labor = sorted(
+		code for code, nrows in _sold_counts.items() if nrows > 1 and flt(labor_by_item.get(code, 0.0)) > 0
+	)
+	if _dup_with_labor:
+		frappe.throw(
+			_(
+				"Un mismo producto con esfuerzo/mano de obra aparece en varios renglones vendidos y debe "
+				"capturarse en UN SOLO renglón: consolida la cantidad y la duración en un único renglón. "
+				"Producto(s) afectado(s): {0}."
+			).format(", ".join(_dup_with_labor)),
+			title=_("Componente repetido con mano de obra"),
+		)
 
 	def _scenario_commitment(commitment: int) -> int:
 		"""Compromiso COMERCIAL de la línea: es **contractual y fijo**, independiente de la duración de

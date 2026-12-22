@@ -6,10 +6,21 @@ Required Items, Scope Items) y de una configuración administrativa por compañ�
 
 ## Qué captura la preventa
 
-Lo de siempre. El **único** dato financiero nuevo visible en la Quotation es:
+Lo de siempre, más la **duración de cada componente**:
 
-- **Plazo contractual (meses)** — cuántos meses dura el servicio recurrente. Se **precarga** desde la
-  configuración de la compañía y puedes cambiarlo si esta propuesta lo requiere.
+- **Duración de este componente (meses)** — al agregar un **servicio profesional** o una **bolsa de horas**
+  por el configurador, el diálogo tiene el campo *«Duración de este componente (meses)»*. Es la duración
+  **individual** de ese servicio/bolsa: sus **ingresos y costos (incluida la mano de obra) se distribuyen
+  durante esos meses**, con independencia de los demás componentes. Si lo dejas vacío, ese componente usa el
+  **plazo general del proyecto**.
+- **Plazo contractual (meses)** del documento — es el **plazo general del proyecto** (horizonte). **No lo
+  sobrescribe** agregar un servicio: el sistema lo **deriva del máximo** de las duraciones por componente
+  (o del valor por defecto de la compañía) y puedes ajustarlo. Un componente con duración propia **no**
+  queda limitado por este plazo general.
+
+Así, en una misma propuesta pueden convivir, por ejemplo, un servicio de 36 meses, una bolsa de 18 y un
+licenciamiento anual a 48, cada uno con **su propio calendario económico**; el plazo general (p. ej. 60) es
+solo el envolvente.
 
 No marcas líneas como "recurrente" ni "único", ni capturas periodicidades: eso vive en la configuración.
 
@@ -44,7 +55,10 @@ El **importe siempre sale de la propuesta**: el precio de la línea (ingreso) y 
 
 El **costo de esfuerzo** (laboral) se reparte en el tiempo usando lo que ya tienen los Scope Items (inicio y
 duración): una actividad de 60 días que empieza al inicio reparte su costo entre los meses que cubre; un hito
-(o duración 0) carga su costo en un solo mes.
+(o duración 0) carga su costo en un solo mes. Una actividad **sin cronograma propio** se distribuye sobre la
+**duración individual de su componente** (la del servicio/bolsa que la originó) y, solo si ese componente no
+tiene duración propia, sobre el **plazo general** del proyecto. El total de horas y costo no cambia: solo
+cambia **cuándo** se reconocen.
 
 ## Dónde revisar la evaluación
 

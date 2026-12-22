@@ -169,7 +169,7 @@ CFG.openWizard = function (frm) {
 				return;
 			}
 			await CFG._wizApplyHeader(frm, d);
-			CFG._wizDispatch(frm, d, item, CFG._wizFamily);
+			CFG._wizDispatch(frm, d, item);
 		},
 		secondary_action_label: __("Omitir (captura nativa)"),
 		secondary_action: () => d.hide(),
@@ -254,15 +254,20 @@ CFG._wizApplyHeader = function (frm, d) {
 };
 
 // Despacho: reutiliza resolve_profile + CFG.dispatch (configuradores especializados + _claim_item_row).
-CFG._wizDispatch = function (frm, d, item_code, item_group) {
+// El PERFIL DE CAPTURA se resuelve SIEMPRE por el GRUPO REAL del Item (resolve_capture_profile lo deriva de
+// `item_code` cuando no se pasa item_group y sube por sus ancestros). NO se pasa la familia seleccionada: tras
+// Inc-01 las familias son los grupos de PRIMER NIVEL (sin perfil), y pasarlas hacía que la resolución subiera
+// desde el nivel equivocado y cayera a Convencional (regresión de servicio_profesional/bolsa_horas). Pasar
+// vacío restaura el comportamiento original (igual que la búsqueda directa, que nunca se rompió).
+CFG._wizDispatch = function (frm, d, item_code) {
 	frappe
 		.call({
 			method: M + ".resolve_profile",
-			args: { item_code, item_group: item_group || "", company: frm.doc.company },
+			args: { item_code, item_group: "", company: frm.doc.company },
 		})
 		.then((r) => {
 			d.hide();
-			CFG.dispatch(frm, item_code, item_group || "", (r && r.message) || {});
+			CFG.dispatch(frm, item_code, "", (r && r.message) || {});
 		});
 };
 
@@ -299,7 +304,7 @@ CFG._wizPickFamily = async function (frm, d, family) {
 		const items = (r && r.message) || [];
 		if (items.length === 1) {
 			await CFG._wizApplyHeader(frm, d);
-			CFG._wizDispatch(frm, d, items[0][0], family.name);
+			CFG._wizDispatch(frm, d, items[0][0]);
 			return;
 		}
 		// Varios: acota el control NATIVO de producto a la familia y enfoca (sin pasos intermedios extra).
@@ -1071,13 +1076,25 @@ CFG._apply_term_default = function (frm, d) {
 			if (def > 0) d.set_value("contract_term_months", def);
 		});
 };
-CFG._write_contract_term = function (frm, d) {
-	// Escribe el plazo capturado al campo header. _seed_contract_term (en guardado) respeta un valor ya
-	// puesto; así la negociación prevalece. Si queda en 0, no se fuerza (el seed aplicará el default).
+CFG._write_contract_term = function (frm, d, row) {
+	// Inc-13: la duración capturada es la DURACIÓN INDIVIDUAL del componente, NO el plazo general del proyecto.
+	// Se escribe en el campo POR LÍNEA `proposal_commitment_months` del renglón recién incorporado y se marca la
+	// línea como condición comercial: one_time DISTRIBUIDO sobre su propio compromiso (`proposal_distribute_over_term`)
+	// y estado `exception` para que la materialización económica la PRESERVE (no re-derive al término del SKU/doc).
+	// Con eso el motor distribuye INGRESO y COSTO EXTERNO de este componente sobre SU duración (ruta `is_distributed`,
+	// span = compromiso de la línea) sin alterar a las demás líneas. El plazo GENERAL del documento NO se
+	// sobrescribe al incorporar servicios: lo fija el encabezado del proyecto / el seed del servidor.
 	const term = cint(d.get_value("contract_term_months"));
-	if (term > 0 && term !== cint(frm.doc.proposal_contract_term_months)) {
-		frm.set_value("proposal_contract_term_months", term);
-	}
+	if (!(term > 0) || !row) return;
+	const eco = {
+		proposal_commitment_months: term,
+		proposal_distribute_over_term: 1,
+		proposal_economic_behavior: "one_time",
+		proposal_billing_interval: "",
+		proposal_billing_interval_count: 0,
+		proposal_economic_state: "exception",
+	};
+	Object.keys(eco).forEach((k) => frappe.model.set_value(row.doctype, row.name, k, eco[k]));
 };
 
 // --- Configurador de SERVICIO PROFESIONAL -----------------------------------------------------------
@@ -1102,9 +1119,9 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			{
 				fieldtype: "Int",
 				fieldname: "contract_term_months",
-				label: __("Plazo contractual (meses)"),
+				label: __("Duración de este componente (meses)"),
 				description: __(
-					"Duración del contrato de la propuesta; alimenta el horizonte de evaluación. Distinta de la periodicidad de facturación y del comportamiento económico."
+					"Duración INDIVIDUAL de este servicio/bolsa: define SU calendario económico (ingresos y costos se distribuyen durante estos meses). Si se deja vacío, el componente usa el plazo general del proyecto. Independiente de la periodicidad de facturación."
 				),
 			},
 			{ fieldtype: "Section Break", label: __("Actividades (perfil profesional + horas)") },
@@ -1139,6 +1156,7 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			const price = flt(d.get_value("price"));
 			if (price) await frappe.model.set_value(row.doctype, row.name, "rate", price);
 			frm.refresh_field("items");
+			CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea (no pisa el plazo general)
 			CFG._add_activities(frm, item_code, activities);
 			CFG._add_externals(frm, externals);
 			CFG._autofill_cost_center(frm);
@@ -1150,7 +1168,6 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			});
 			return false;
 		}
-		CFG._write_contract_term(frm, d);
 		// Sugerencia de plantilla: la dispara el handler nativo `item_code` (Inc-05, disparador único), ya
 		// ejecutado al incorporar la línea del servicio más arriba. No se invoca aquí (evita doble invocación).
 		frappe.show_alert({
@@ -1755,9 +1772,9 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			{
 				fieldtype: "Int",
 				fieldname: "contract_term_months",
-				label: __("Plazo contractual (meses)"),
+				label: __("Duración de este componente (meses)"),
 				description: __(
-					"Duración del contrato de la propuesta; alimenta el horizonte de evaluación. Distinta de la periodicidad de facturación y del comportamiento económico."
+					"Duración INDIVIDUAL de este servicio/bolsa: define SU calendario económico (ingresos y costos se distribuyen durante estos meses). Si se deja vacío, el componente usa el plazo general del proyecto. Independiente de la periodicidad de facturación."
 				),
 			},
 			{
@@ -1810,6 +1827,7 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			await frm.script_manager.trigger("item_code", row.doctype, row.name);
 			await frappe.model.set_value(row.doctype, row.name, "rate", unit_rate);
 			frm.refresh_field("items");
+			CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea (no pisa el plazo general)
 			CFG._add_activities(frm, item_code, profiles);
 			CFG._autofill_cost_center(frm);
 		} catch (e) {
@@ -1820,7 +1838,6 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			});
 			return false;
 		}
-		CFG._write_contract_term(frm, d);
 		// Sugerencia de plantilla: la dispara el handler nativo `item_code` (Inc-05, disparador único), ya
 		// ejecutado al incorporar la línea de la bolsa de horas más arriba. No se invoca aquí (evita doble).
 		frappe.show_alert({

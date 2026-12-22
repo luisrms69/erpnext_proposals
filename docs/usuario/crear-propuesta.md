@@ -88,6 +88,8 @@ Número de control proveniente del CRM que agrupa las versiones de una misma pro
 
 > **Captura asistida:** al crear una cotización nueva, los tres campos obligatorios (**Plantilla**, **Folio de control HUBSPOT/CRM** y **Centro de costo**) aparecen juntos al inicio de la pestaña **Propuesta**, en la sección **«Datos de la propuesta»**. Si falta alguno, un **aviso no bloqueante** lo indica y ofrece un botón para ir directo a él; el aviso se actualiza al completarlos y desaparece cuando están todos. Cuando la cotización llega **desde el CRM** con los datos ya poblados, no aparece ningún aviso ni paso adicional.
 
+> **Duración por servicio (configurador):** al incorporar un **servicio profesional** o una **bolsa de horas** con **«Agregar producto o servicio»**, el diálogo incluye **«Duración de este componente (meses)»**. Captura ahí la duración **individual** de ese servicio/bolsa (p. ej. 36 o 18): sus **ingresos y costos (incluida la mano de obra) se distribuyen durante esos meses**, independientemente de los demás. Si lo dejas vacío, usa el **plazo general** del proyecto. El plazo general del documento **no** se altera al agregar un servicio: se deriva del **máximo** de las duraciones por componente. Para fijar o cambiar la duración de un servicio ya incorporado, edítala en el campo **«Compromiso (meses)»** del renglón.
+
 ---
 
 ## Paso 3 — Guardar
