@@ -129,6 +129,42 @@ def commercial_grade_options(company: str | None = None) -> list[dict]:
 
 
 @frappe.whitelist()
+def estimate_service_cost(
+	company: str | None = None, activities: str | None = None, conversion_rate: float | None = None
+) -> dict:
+	"""Estimación AGREGADA (solo presentación) del costo laboral de un servicio profesional, para el panel
+	dinámico del configurador: suma ``horas por tarifa de categoria`` (Proposal Cost Matrix, ADR-0039) sobre las
+	actividades capturadas. Devuelve únicamente el TOTAL y las horas (no expone tarifas por categoria:
+	coherente con ``commercial_grade_options``). Solo lectura: no persiste, no cambia la semántica de captura
+	ni el motor económico. ``complete=False`` si alguna categoría con horas no tiene costo representativo.
+
+	La Proposal Cost Matrix expresa la tarifa en la MONEDA BASE de la Company. El total se devuelve en la
+	MONEDA DE LA COTIZACIÓN aplicando el ``conversion_rate`` del documento (misma conversión que usa el motor
+	económico: base = cotizacion * conversion_rate, por lo que cotizacion = base / conversion_rate). Sin ``conversion_rate``
+	válido (p. ej. moneda = base) se asume 1 (sin conversión)."""
+	import json as _json
+
+	from erpnext_proposals.erpnext_proposals.utils.cost_matrix import get_category_cost
+
+	rows = _json.loads(activities) if isinstance(activities, str) else (activities or [])
+	total_hours = 0.0
+	total_cost_base = 0.0
+	complete = True
+	for a in rows:
+		hours = flt(a.get("estimated_hours"))
+		total_hours += hours
+		grade = a.get("grade")
+		rate, _src = get_category_cost(company, grade) if grade else (0.0, "sin_datos")
+		if rate:
+			total_cost_base += hours * flt(rate)
+		elif hours and grade:
+			complete = False
+	cr = flt(conversion_rate)
+	total_cost = (total_cost_base / cr) if cr > 0 else total_cost_base
+	return {"total_hours": total_hours, "total_cost": total_cost, "complete": complete}
+
+
+@frappe.whitelist()
 def commercial_grade_query(
 	doctype: str | None = None,
 	txt: str | None = None,
@@ -143,6 +179,35 @@ def commercial_grade_query(
 	company = (filters or {}).get("company")
 	t = (txt or "").lower()
 	return [[g] for g in get_commercial_grades(company) if t in g.lower()]
+
+
+# --- Catálogos externos registrados (Inc-02) -------------------------------------------------
+# Un «catálogo externo» es un Item Group servido por el cotizador propio de otra app (p. ej. el
+# Cotizador Microsoft de acti_customs), registrado por el hook OPCIONAL ``proposal_capture_profiles``.
+# El núcleo NO conoce catálogos concretos ni depende de ninguna app: sin handlers registrados, estas
+# funciones devuelven vacío y el asistente se comporta igual que antes.
+
+
+def _external_catalog_handlers() -> list[dict]:
+	"""Handlers de catálogo externo con ``item_group`` y ``client_handler`` declarados (Inc-02). Son los
+	catálogos que se incorporan por su PROPIO cotizador, no ítem por ítem desde el selector convencional."""
+	return [h for h in get_capture_profile_handlers() if h.get("item_group") and h.get("client_handler")]
+
+
+def _external_catalog_group_names() -> set:
+	"""Nombres de TODOS los Item Groups cubiertos por algún catálogo externo (el grupo del handler y su
+	subárbol). Inc-02: se excluyen del selector comercial convencional; esos ítems se incorporan por su
+	cotizador. Sin handlers (p. ej. app sin acti_customs) → conjunto vacío (no excluye nada)."""
+	names: set = set()
+	for h in _external_catalog_handlers():
+		ig = frappe.db.get_value("Item Group", h["item_group"], ["lft", "rgt"], as_dict=True)
+		if ig:
+			names.update(
+				frappe.get_all(
+					"Item Group", filters={"lft": [">=", ig.lft], "rgt": ["<=", ig.rgt]}, pluck="name"
+				)
+			)
+	return names
 
 
 @frappe.whitelist()
@@ -168,8 +233,20 @@ def commercial_sales_item_query(
 	company = filters.get("company")
 	item_group = filters.get("item_group")
 	item_filters = {"is_sales_item": 1, "disabled": 0}
+	# Inc-02: los catálogos externos (p. ej. Microsoft) se incorporan por su propio cotizador; se excluyen
+	# del selector convencional tanto en la navegación por familia como en la búsqueda directa.
+	ext_groups = _external_catalog_group_names()
 	if item_group:
-		item_filters["item_group"] = item_group  # familia terminal elegida
+		# Inc-01: familia elegida → Items de la familia Y de sus descendientes (subárbol), no solo la terminal.
+		ig = frappe.db.get_value("Item Group", item_group, ["lft", "rgt"], as_dict=True)
+		if ig:
+			subtree = frappe.get_all(
+				"Item Group", filters={"lft": [">=", ig.lft], "rgt": ["<=", ig.rgt]}, pluck="name"
+			)
+			subtree = [s for s in subtree if s not in ext_groups]  # Inc-02
+			item_filters["item_group"] = ["in", subtree or ["__none__"]]
+		else:
+			item_filters["item_group"] = item_group
 	else:
 		root = commercial_root_item_group(company)
 		if not root:
@@ -180,6 +257,7 @@ def commercial_sales_item_query(
 		subtree = frappe.get_all(
 			"Item Group", filters={"lft": [">=", rg.lft], "rgt": ["<=", rg.rgt]}, pluck="name"
 		)
+		subtree = [s for s in subtree if s not in ext_groups]  # Inc-02
 		item_filters["item_group"] = ["in", subtree or ["__none__"]]
 	or_filters = None
 	if txt:
@@ -199,29 +277,63 @@ def commercial_sales_item_query(
 
 @frappe.whitelist()
 def commercial_families(company: str | None = None) -> list:
-	"""Familias comerciales ELEGIBLES para el asistente de propuesta: Item Groups **terminales**
-	(`is_group=0`) del subárbol de la raíz comercial (`commercial_root_item_group` de Proposal Settings)
-	que tienen **al menos un Item vendible y activo**. Mismo alcance que ``commercial_sales_item_query``,
-	solo lectura; no agrega configuración. Sin raíz comercial → ``[]`` (el asistente no muestra familias).
-	Devuelve ``[{name, label, count}]`` ordenado por `lft` (orden del árbol)."""
+	"""Familias comerciales del asistente (Inc-01): Item Groups **inmediatamente inferiores** a la raíz
+	comercial (`parent_item_group == commercial_root_item_group` de Proposal Settings) con **al menos un Item
+	vendible y activo en su SUBÁRBOL** (la familia o cualquiera de sus descendientes). Al elegir una, el
+	selector lista los Items de la familia y de todos sus descendientes (ver ``commercial_sales_item_query``),
+	conservando la clasificación real de cada Item. Solo lectura; no agrega configuración. Sin raíz → ``[]``.
+
+	Inc-02: los **catálogos externos** registrados (p. ej. Cotizador Microsoft, vía el hook opcional
+	``proposal_capture_profiles``) se presentan como una tarjeta propia (``external=1`` + ``client_handler``).
+	Al elegirla el asistente abre su cotizador en vez de listar SKU individualmente, y sus Items se EXCLUYEN
+	del conteo convencional de las familias (se incorporan por el cotizador, no ítem por ítem). Sin handlers
+	registrados → comportamiento idéntico a Inc-01.
+
+	Devuelve ``[{name, label, count}]`` (+ ``external``/``client_handler`` en las tarjetas de catálogo externo),
+	con las familias convencionales ordenadas por `lft` y los catálogos externos al final."""
 	root = commercial_root_item_group(company)
 	if not root:
 		return []
-	rg = frappe.db.get_value("Item Group", root, ["lft", "rgt"], as_dict=True)
-	if not rg:
-		return []
-	groups = frappe.get_all(
+	ext_groups = _external_catalog_group_names()
+	children = frappe.get_all(
 		"Item Group",
-		filters={"lft": [">=", rg.lft], "rgt": ["<=", rg.rgt], "is_group": 0},
-		fields=["name", "lft"],
+		filters={"parent_item_group": root},
+		fields=["name", "lft", "rgt"],
 		order_by="lft asc",
 		limit_page_length=0,
 	)
 	out = []
-	for g in groups:
-		count = frappe.db.count("Item", {"item_group": g.name, "is_sales_item": 1, "disabled": 0})
+	for g in children:
+		subtree = frappe.get_all(
+			"Item Group", filters={"lft": [">=", g.lft], "rgt": ["<=", g.rgt]}, pluck="name"
+		)
+		conv = [s for s in subtree if s not in ext_groups]  # Inc-02: no contar ítems de catálogos externos
+		count = frappe.db.count(
+			"Item", {"item_group": ["in", conv or ["__none__"]], "is_sales_item": 1, "disabled": 0}
+		)
 		if count:
 			out.append({"name": g.name, "label": g.name, "count": count})
+	# Inc-02: tarjeta por catálogo externo registrado cuyo Item Group esté DENTRO de la raíz comercial.
+	rg = frappe.db.get_value("Item Group", root, ["lft", "rgt"], as_dict=True)
+	for h in _external_catalog_handlers():
+		node = frappe.db.get_value("Item Group", h["item_group"], ["lft", "rgt"], as_dict=True)
+		if not (rg and node and rg.lft <= node.lft and node.rgt <= rg.rgt):
+			continue  # catálogo externo fuera de la raíz comercial de esta Company
+		sub = frappe.get_all(
+			"Item Group", filters={"lft": [">=", node.lft], "rgt": ["<=", node.rgt]}, pluck="name"
+		)
+		count = frappe.db.count(
+			"Item", {"item_group": ["in", sub or ["__none__"]], "is_sales_item": 1, "disabled": 0}
+		)
+		out.append(
+			{
+				"name": h["item_group"],
+				"label": h.get("label") or h["item_group"],
+				"count": count,
+				"external": 1,
+				"client_handler": h["client_handler"],
+			}
+		)
 	return out
 
 
@@ -252,30 +364,70 @@ def assert_commercial_grades_resolvable(company: str | None, grades) -> None:
 		)
 
 
-@frappe.whitelist()
-def templates_for_item(item_code: str | None = None) -> list[str]:
-	"""Proposal Templates que declaran ``item_code`` en su tabla de productos por defecto (``template_items``,
-	ADR-0038). Permite auto-seleccionar la plantilla al incorporar un producto: **única** → el cliente la
-	aplica; **varias** → el vendedor elige. Solo lectura; NO impone ni sobrescribe la plantilla (eso lo
-	decide el cliente, que nunca pisa una plantilla ya elegida)."""
-	if not item_code:
+def _item_group_chain_nearest_first(item_group: str | None) -> list[str]:
+	"""Cadena de herencia de un Item Group ordenada de MÁS ESPECÍFICO a MÁS GENERAL: el grupo directo, luego
+	su padre, su abuelo… hasta la raíz (nested set lft/rgt; ``order_by lft desc`` = el propio nodo tiene el mayor
+	``lft`` de su cadena de ancestros). Inc-05: una plantilla asignada a un grupo aplica a ese grupo y a todos sus
+	descendientes; la PRECEDENCIA es grupo directo > ancestro más cercano > … > raíz."""
+	if not item_group:
 		return []
-	rows = frappe.get_all(
-		"Proposal Template Item",
-		filters={"item": item_code, "parenttype": "Proposal Template"},
-		fields=["parent"],
-		distinct=True,
+	node = frappe.db.get_value("Item Group", item_group, ["lft", "rgt"], as_dict=True)
+	if not node:
+		return []
+	return frappe.get_all(
+		"Item Group",
+		filters={"lft": ["<=", node.lft], "rgt": [">=", node.rgt]},
+		order_by="lft desc",
+		pluck="name",
 	)
-	names = sorted({r.parent for r in rows})
+
+
+def _enabled_templates_for(field: str, value: str) -> list[str]:
+	"""Proposal Templates HABILITADAS que declaran ``<field> == value`` en ``template_items`` (field ∈
+	{``item``, ``item_group``}). Excluye deshabilitadas (Punto 4) y deduplica. Devuelve lista ordenada."""
+	names = {
+		r.parent
+		for r in frappe.get_all(
+			"Proposal Template Item",
+			filters={field: value, "parenttype": "Proposal Template"},
+			fields=["parent"],
+			distinct=True,
+		)
+	}
 	if not names:
 		return []
-	# Punto 4: excluir plantillas DESHABILITADAS de las sugerencias automáticas del configurador. No afecta
-	# propuestas históricas (sus secciones ya están materializadas); solo oculta la plantilla para nuevas
-	# selecciones. Reactivable (enabled=1 vuelve a ofrecerla).
 	enabled = set(
-		frappe.get_all("Proposal Template", filters={"name": ["in", names], "enabled": 1}, pluck="name")
+		frappe.get_all("Proposal Template", filters={"name": ["in", list(names)], "enabled": 1}, pluck="name")
 	)
-	return [n for n in names if n in enabled]
+	return sorted(n for n in names if n in enabled)
+
+
+@frappe.whitelist()
+def templates_for_item(item_code: str | None = None) -> list[str]:
+	"""Proposal Templates sugeridas para un Item, por PRECEDENCIA de nivel (Inc-05), sobre la única tabla de
+	configuración ``Proposal Template.template_items``:
+
+	1. **Item** (asignación directa — compatibilidad con las asignaciones históricas, que solo usan ``item``).
+	2. **Item Group directo** del Item.
+	3. **Ancestro más cercano**, subiendo por el árbol hasta la raíz.
+
+	Devuelve las plantillas HABILITADAS del **primer nivel** que tenga alguna coincidencia y se detiene ahí
+	(un nivel más específico OCULTA a los más generales). Si en ese nivel hay **varias**, se devuelven todas para
+	que el vendedor elija; si hay **una**, se auto-selecciona. Solo lectura; NO impone ni sobrescribe la plantilla
+	ya elegida (eso lo decide el cliente). Deshabilitadas excluidas (Punto 4): si un nivel solo tiene plantillas
+	deshabilitadas, se continúa al siguiente nivel."""
+	if not item_code:
+		return []
+	# Nivel 1: Item (máxima especificidad; asignaciones históricas).
+	by_item = _enabled_templates_for("item", item_code)
+	if by_item:
+		return by_item
+	# Niveles 2..n: grupo directo → ancestros (más cercano primero); el primer nivel con match gana.
+	for group in _item_group_chain_nearest_first(frappe.db.get_value("Item", item_code, "item_group")):
+		by_group = _enabled_templates_for("item_group", group)
+		if by_group:
+			return by_group
+	return []
 
 
 # --- Resolución del perfil de captura --------------------------------------------------------
