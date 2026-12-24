@@ -247,13 +247,16 @@ class TestProjectDateHierarchy(unittest.TestCase):
 		anchor = self._anchor(proj)
 		parents = self._parents(proj)
 		leaves = self._leaves(proj)
-		self.assertEqual(len(parents), 2, "dos padres-Item")
+		# Ambos productos sin alcance → sus operativas «Entregar» cuelgan de un ÚNICO grupo compartido
+		# «Entrega de productos» (ya no un padre por producto).
+		self.assertEqual(len(parents), 1, "un único grupo «Entrega de productos»")
+		self.assertEqual(parents[0].subject, "Entrega de productos")
 		self.assertEqual(len(leaves), 2, "dos operativas")
-		for par in parents:
-			self.assertEqual(getdate(par.exp_start_date), anchor, f"padre {par.subject} inicia en ancla")
-			self.assertIsNone(par.exp_end_date, "padre sin fin")
-		# cada operativa cuelga de un padre distinto
-		self.assertEqual({op.parent_task for op in leaves}, {p.name for p in parents})
+		par = parents[0]
+		self.assertEqual(getdate(par.exp_start_date), anchor, "el grupo inicia en el ancla")
+		self.assertIsNone(par.exp_end_date, "grupo sin fin")
+		# ambas operativas cuelgan del MISMO grupo
+		self.assertEqual({op.parent_task for op in leaves}, {par.name})
 		for op in leaves:
 			self.assertEqual(getdate(op.exp_start_date), anchor)
 			self.assertIsNone(op.exp_end_date)
@@ -292,9 +295,11 @@ class TestProjectDateHierarchy(unittest.TestCase):
 		proj = self._win(q)
 		anchor = self._anchor(proj)
 		parents = {p.subject: p for p in self._parents(proj)}
-		self.assertEqual(len(parents), 2, "un padre por Item")
+		# IT_SCOPED (con alcance) conserva su padre por Item; IT_SIMPLE (sin alcance) va al grupo compartido
+		# «Entrega de productos». Siguen siendo dos padres, pero de distinta naturaleza.
+		self.assertEqual(len(parents), 2, "padre por Item con alcance + grupo «Entrega de productos»")
 		scoped = next(p for s, p in parents.items() if IT_SCOPED in s)
-		simple = next(p for s, p in parents.items() if IT_SIMPLE in s and IT_SCOPED not in s)
+		simple = parents["Entrega de productos"]
 		# scoped: fechado por la hija de scope
 		self.assertEqual(getdate(scoped.exp_start_date), anchor)
 		self.assertEqual(getdate(scoped.exp_end_date), add_days(anchor, DUR - 1))
@@ -362,16 +367,18 @@ class TestProjectDateHierarchy(unittest.TestCase):
 		self.assertIsNone(new_par.exp_end_date)
 
 	def test_08_three_same_item_no_scope(self):
-		# Tres ocurrencias del MISMO Item vendido sin scope → 3 padres + 3 operativas, todas fechadas.
+		# Tres ocurrencias del MISMO Item vendido sin scope → 3 operativas bajo UN solo grupo compartido
+		# «Entrega de productos» (sin proliferar un grupo por ocurrencia).
 		with change_settings("Selling Settings", {"allow_multiple_items": 1}):
 			q = self._quotation([IT_SIMPLE, IT_SIMPLE, IT_SIMPLE])
 			proj = self._win(q)
 		anchor = self._anchor(proj)
 		parents = self._parents(proj)
 		leaves = self._leaves(proj)
-		self.assertEqual(len(parents), 3, "un padre por ocurrencia")
+		self.assertEqual(len(parents), 1, "un único grupo «Entrega de productos»")
+		self.assertEqual(parents[0].subject, "Entrega de productos")
 		self.assertEqual(len(leaves), 3, "una operativa por ocurrencia")
 		for par in parents:
 			self.assertEqual(getdate(par.exp_start_date), anchor)
 			self.assertIsNone(par.exp_end_date)
-		self.assertEqual({op.parent_task for op in leaves}, {p.name for p in parents}, "1:1 padre↔operativa")
+		self.assertEqual({op.parent_task for op in leaves}, {parents[0].name}, "3 operativas → 1 grupo")

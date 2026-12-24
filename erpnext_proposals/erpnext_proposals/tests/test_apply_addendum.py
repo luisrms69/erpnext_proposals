@@ -364,14 +364,15 @@ class TestApplyAddendum(unittest.TestCase):
 		res = apply_addendum_to_project(b.name, proj)
 		self.assertEqual(res["project"], proj)
 		self.assertTrue(res["scope_materialized"])
-		self.assertEqual(res["parent_tasks_created"], 1, "1 padre-Item")
+		self.assertEqual(res["parent_tasks_created"], 1, "1 grupo «Entrega de productos»")
 		self.assertEqual(res["tasks_created"], 1, "1 Task operativa")
 		self.assertEqual(frappe.db.get_value("Quotation", b.name, "proposal_project"), proj)
-		# Estructura: padre is_group=1 + operativa is_group=0 colgando de ese padre, subject "Entregar — ".
+		# Estructura: la operativa «Entregar» (producto vendido sin alcance) cuelga del grupo compartido
+		# «Entrega de productos» (is_group=1, agregador de proyecto SIN source_quotation).
 		parent = frappe.db.get_value(
-			"Task", {"project": proj, "source_quotation": b.name, "is_group": 1}, "name"
+			"Task", {"project": proj, "subject": "Entrega de productos", "is_group": 1}, "name"
 		)
-		self.assertTrue(parent, "debe existir la Task padre is_group=1")
+		self.assertTrue(parent, "debe existir el grupo «Entrega de productos»")
 		op = frappe.get_all(
 			"Task",
 			filters={"project": proj, "source_quotation": b.name, "is_group": 0},

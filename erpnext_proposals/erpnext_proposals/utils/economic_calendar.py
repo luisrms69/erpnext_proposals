@@ -798,6 +798,19 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			agg["hours"] += flt(er["hours"])
 			agg["cost"] += flt(er["cost"])
 		effort_by_profile = list(_by_prof.values())
+		# Distinción de PRESENTACIÓN (Inc-03): la línea tiene una DURACIÓN contractual (`commitment`, p. ej. 24m)
+		# que puede diferir del COMPROMISO NATIVO del SKU (término propio de la licencia, p. ej. P1Y = 12m). La
+		# duración contractual se cubre con ciclos del SKU: el 1º + sus RENOVACIONES. `sku_term`/`renewal_offsets`
+		# son DESCRIPTIVOS (no alteran totales ni distribución); reutilizan `_commitment_for_item` y la MISMA
+		# fórmula de offsets que el aprovisionamiento (`project._nce_renewal_offsets`: range(0, duración, término)).
+		from erpnext_proposals.erpnext_proposals.utils.quotation import _commitment_for_item
+
+		_sku_term = cint(_commitment_for_item(item_code, company) or 0) if behavior == "recurring" else 0
+		_renewal_offsets = (
+			list(range(0, cint(commitment), _sku_term))
+			if (_sku_term and cint(commitment) > _sku_term)
+			else []
+		)
 		line = {
 			"item_code": item_code,
 			"label": label,
@@ -808,6 +821,10 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			"group": grp,
 			"cadence": _cadence_label(interval, count) if behavior == "recurring" else "—",
 			"commitment": cint(commitment),
+			# Compromiso NATIVO del SKU (término de la licencia) y ciclos/renovaciones que cubren la duración.
+			"sku_term": _sku_term,
+			"renewal_offsets": _renewal_offsets,  # meses de inicio de cada ciclo [0, término, 2·término…]
+			"renewal_cycles": len(_renewal_offsets),  # nº de ciclos = 1er contrato + renovaciones
 			# Overhaul NCE: línea one_time cuyo importe TOTAL se PROYECTA distribuido en el plazo (no Mes 0 ni
 			# recurrente que multiplica). El PF la muestra distinto (no como "pagos obligatorios").
 			"distributed": bool(is_distributed),

@@ -1,7 +1,7 @@
 <!--
   ARCHIVO GENERADO AUTOMÁTICAMENTE. NO EDITAR MANUALMENTE.
   Regenerar con: python3 scripts/generate_reference.py
-  Fecha generación: 2026-12-19 21:01
+  Fecha generación: 2026-12-24 14:26
 -->
 
 
@@ -18,6 +18,6 @@ Documentación técnica de referencia generada automáticamente desde el código
 
 ---
 
-_Generado: 2026-12-19 21:01_
+_Generado: 2026-12-24 14:26_
 
 _Para regenerar: `python3 scripts/generate_reference.py` desde la raíz del app._

@@ -1,12 +1,45 @@
 # CONTINUITY.md — erpnext_proposals
 
-**Fecha:** 2026-12-22
-**Rama activa:** `feat/inc09-panel-horas` (base `upstream/version-16` = v0.46.0 → objetivo **v0.47.0**, MINOR)
-**Tarea actual:** cierre de la prueba funcional integral del configurador comercial + motor económico: Inc-01/02/05/09, Inc-13 (independencia de plazos por componente) e Inc-03 (renovaciones NCE).
+**Fecha:** 2026-12-24
+**Rama activa:** `fix/autofill-template-cost-center` (base `upstream/version-16` = v0.47.0 → objetivo **v0.48.0**, MINOR)
+**Tarea actual:** Incidencia 02 (autofill único-o-manual de Proposal Template y Cost Center desde el configurador) + presentación de Proposal Settings, herencia de Items requeridos por ancestro y agrupación de tareas operativas del Project.
 
 ---
 
-## PR actual — v0.47.0 (`feat/inc09-panel-horas`)
+## PR actual — v0.48.0 (`fix/autofill-template-cost-center`)
+
+Commits:
+- `cc359fb` — autofill único-o-manual de Proposal Template y Cost Center en el configurador (reconciliador
+  genérico que respeta el valor manual y revoca la sugerencia automática obsoleta al cambiar los ítems);
+  distinción compromiso-SKU vs duración contractual en la Rentabilidad Estimada; `suggest_template_for_items`.
+- `d48df67` — Rentabilidad Estimada: renovaciones explícitas (número + meses contractuales).
+- `3d71564` — **Proposal Settings** (DocType propio): reorg de secciones/columnas (catálogo comercial en 2
+  columnas; reglas económicas a ancho completo + "Valores por defecto" en 2 columnas; automatización OV |
+  correo) y labels/descripciones orientadas al usuario, sin ADR/código ni ocultar campos visibles.
+  **Precarga de Items requeridos**: resolución por Item Group que sube por la cadena de ancestros
+  (Item → grupo inmediato → ancestro más cercano), reutilizando `_item_group_chain_nearest_first`.
+  **Materialización de Project**: grupo único «Aprovisionamiento externo» para aprovisionamientos y único
+  «Entrega de productos» para las «Entregar» (los Ítems con alcance conservan su grupo por Ítem); el grupo
+  compartido no fija `source_quotation` (agregador de proyecto). Tests y docs actualizados + referencia regenerada.
+- bump `0.47.0 → 0.48.0` + CONTINUITY (este commit).
+
+**Validación dev:** `bench migrate` limpio en el site de desarrollo; layout de Proposal Settings verificado en
+meta (22 campos de datos, 21 visibles, sin perder ninguno). Suite completa en el site de pruebas:
+**1066 tests OK** tras corregir el defecto del grupo compartido (sin `source_quotation`). Email Queue de
+dos cotizaciones de prueba auditada (avisos correctos; `Not Sent` por entorno dev, no por lógica).
+
+**Nota P4 (sin código):** los Items de costo interno (`is_sales_item=0 ∧ is_purchase_item=0`) ya quedan fuera
+de los selectores nativos de OV/OC; única salvedad nativa aceptada: el flujo de OC subcontratada filtra por
+`is_stock_item=0`. **P5:** skill `form-presentation` documentado en frappe-infrastructure (repo aparte).
+
+**Dependencia cross-repo (fuera de este PR):** la Incidencia 02 del Cotizador Microsoft y el pack privado
+v2.5.0 viven en acti_customs / pack privado; se integran por separado, después de este PR.
+
+> El contexto previo (v0.47.0 y anteriores) se conserva abajo como historial.
+
+---
+
+## PR previo — v0.47.0 (`feat/inc09-panel-horas`)
 
 Commits:
 - `e89fdbb` — Inc-01 (familias = hijos de la raíz comercial + item query por subárbol), Inc-02 (tarjeta «Cotizador

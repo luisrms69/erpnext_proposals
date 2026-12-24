@@ -72,22 +72,25 @@ Compañía de esa Quotation; si esa Compañía no tiene configuración, no se pr
 otra Compañía).
 
 - **Reglas de Items requeridos** — mapeo *Item o Item Group vendido → Item requerido*. Al agregar un Item
-  vendido nuevo, sus Items requeridos configurados se agregan solos a la tabla **Items requeridos**. Una
-  regla específica de **Item** tiene prioridad sobre la de su **Item Group** (no se combinan).
+  vendido nuevo, sus Items requeridos configurados se agregan solos a la tabla **Items requeridos**. La
+  precedencia es: regla específica de **Item** → regla de su **Item Group inmediato** → regla del **grupo
+  superior (ancestro) más cercano** que tenga reglas. Se aplican las reglas del primer nivel que resuelve
+  (no se combinan niveles); así una regla puesta en un grupo aplica también a sus subgrupos.
 
 > **La compra no se modela en la propuesta.** ERPNext Proposals **no** genera tareas de abastecimiento ni
 > paquetes de compra: el ciclo de compra (Material Request / Orden de Compra / factura) se gestiona con el
 > **flujo nativo de Buying de ERPNext**. La propuesta solo refleja el **costo de compra** de los Items
 > comprables en la Rentabilidad Estimada (ver abajo), no un proceso de compras paralelo.
 
-> **Programa mínimo en el Proyecto.** Al ganar (y al aplicar una addenda), cada **Ítem vendido** genera una
-> **tarea de grupo** (padre) en el Proyecto. Debajo:
-> - **Item vendido con Scope propio** → sus Scope Items como subtareas.
+> **Programa mínimo en el Proyecto.** Al ganar (y al aplicar una addenda) se materializan las tareas así:
+> - **Item vendido con Scope propio** → su **tarea de grupo** (padre) con sus Scope Items como subtareas.
 > - **Item vendido sin Scope propio** (p. ej. una licencia) → una **tarea operativa inicial** (`"Entregar —
->   {ítem}"`) para que el PMO la amplíe. Aplica igual a Items **comprables**: una licencia o un equipo sin
->   Scope propio genera su tarea de entrega, **no** una tarea de compra automática.
-> - **Item requerido** → solo materializa su Scope propio (si lo tiene); no crea tarea de grupo ni tarea
->   operativa (es un insumo interno).
+>   {ítem}"`); todas cuelgan de un **único grupo «Entrega de productos»** (no una tarea de grupo por
+>   producto). Aplica igual a Items **comprables**: genera su tarea de entrega, **no** una tarea de compra
+>   automática.
+> - **Item requerido / componente externo** → si tiene Scope propio, materializa su Scope; si es un insumo a
+>   adquirir a terceros, genera `"Aprovisionar — {ítem}"` bajo un **único grupo «Aprovisionamiento
+>   externo»**. No crea una tarea de grupo por producto.
 >
 > Todo es **forward-only**: solo aplica a ocurrencias nuevas del documento que origina el evento; no
 > reconstruye propuestas/Proyectos históricos ni el root al aplicar una addenda.

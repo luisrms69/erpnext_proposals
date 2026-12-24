@@ -30,9 +30,21 @@ frappe.ui.form.on("Quotation", {
 // acti_customs: engancha el evento nativo del renglón.
 frappe.ui.form.on("Quotation Item", {
 	item_code(frm, cdt, cdn) {
-		if (frm.doc.docstatus !== 0 || frm.doc.proposal_template) return;
+		if (frm.doc.docstatus !== 0) return;
 		const row = locals[cdt] && locals[cdt][cdn];
-		if (row && row.item_code) CFG._suggest_template(frm, row.item_code);
+		if (!row || !row.item_code) return;
+		CFG._suggest_template(frm); // reconciliador único-o-manual (sobre todos los artículos)
+		CFG._autofill_cost_center(frm);
+	},
+});
+
+// Al ELIMINAR un renglón, recomputar: una sugerencia automática (plantilla / centro de costos) que dependía
+// del artículo retirado debe retirarse o recalcularse. Independiente del orden de incorporación/eliminación.
+frappe.ui.form.on("Quotation", {
+	items_remove(frm) {
+		if (frm.doc.docstatus !== 0) return;
+		CFG._suggest_template(frm);
+		CFG._autofill_cost_center(frm);
 	},
 });
 
@@ -778,64 +790,66 @@ CFG._add_product_line = async function (frm, item_code, d) {
 	}
 };
 
-// Asignación automática del centro de costos de la propuesta (ADR-0038 punto 3): al incorporar artículos
-// por el configurador, reutiliza el resolutor nativo de ERPNext (Item/Item Group/Brand `selling_cost_center`)
-// vía endpoint whitelisted y setea `proposal_cost_center` EN EL FORMULARIO, antes de guardar (el campo es
-// obligatorio y bloquea el guardado si queda vacío). Respeta una selección manual previa (no sobrescribe) y
-// deja el campo vacío para selección manual cuando no hay un centro de costos único inequívoco. La validación
-// del servidor (hook `before_validate`) conserva el mismo fill-if-empty como red de seguridad.
-CFG._autofill_cost_center = function (frm) {
-	if (frm.doc.proposal_cost_center || !frm.doc.company) return; // respeta selección manual / valor previo
+// Reconciliador genérico «único-o-manual» para un campo de cabecera (centro de costos / plantilla) a partir
+// de TODOS los artículos actuales del documento. Criterio uniforme (ADR-0038):
+//   - todos los artículos convergen en un ÚNICO valor → se sugiere automáticamente;
+//   - valores distintos o indeterminado → se deja vacío para selección MANUAL;
+//   - selección MANUAL del vendedor → se respeta (no se sobrescribe);
+//   - una sugerencia AUTOMÁTICA que dejó de ser válida al cambiar los artículos → se RETIRA.
+// Distingue auto vs manual con una marca TRANSITORIA en el form (`frm[autoKey]`, no persistente, sin campo
+// nuevo): guarda el último valor que fijó la automatización; si el campo difiere de esa marca, es manual.
+// Reutiliza el resolutor existente (no añade reglas ni tablas) y recomputa sobre el conjunto COMPLETO de
+// artículos, por lo que es independiente del orden de incorporación. La red de seguridad del servidor
+// (`before_validate`) mantiene el mismo fill-if-empty para el centro de costos.
+CFG._reconcile_header_field = function (frm, field, autoKey, resolver) {
+	if (frm.doc.docstatus !== 0) return;
+	const current = frm.doc[field];
+	const isManual = current && frm[autoKey] !== current; // valor presente que la automatización no fijó
+	if (isManual) return; // respeta selección manual
 	const item_codes = (frm.doc.items || []).map((r) => r.item_code).filter(Boolean);
-	if (!item_codes.length) return;
-	frappe
-		.call({
-			method: "erpnext_proposals.erpnext_proposals.utils.cost_center.resolve_cost_center_for_items",
-			args: { company: frm.doc.company, item_codes: JSON.stringify(item_codes) },
-		})
-		.then((r) => {
-			const cc = r && r.message;
-			if (cc && !frm.doc.proposal_cost_center) frm.set_value("proposal_cost_center", cc);
-		});
+	const revoke = () => {
+		if (frm[autoKey] && frm.doc[field] === frm[autoKey]) frm.set_value(field, "");
+		frm[autoKey] = null;
+	};
+	if (!item_codes.length) return revoke(); // sin artículos: retira una sugerencia automática previa
+	resolver(item_codes).then((value) => {
+		// re-evaluar manual por si el usuario editó durante el await
+		if (frm.doc[field] && frm[autoKey] !== frm.doc[field]) return;
+		if (value) {
+			if (frm.doc[field] !== value) frm.set_value(field, value);
+			frm[autoKey] = value;
+		} else {
+			revoke(); // ya no hay valor único inequívoco → retirar sugerencia automática
+		}
+	});
 };
 
-// Selección predeterminada de plantilla por producto (ADR-0038): si el Item está asociado a Proposal
-// Template(s) por su tabla `template_items`. NUNCA sobrescribe una plantilla ya elegida: única → se
-// aplica; varias → el vendedor elige (sin imponer).
-CFG._suggest_template = function (frm, item_code) {
-	// `__ep_tpl_prompting`: evita abrir un segundo prompt mientras uno está en pantalla (varios artículos
-	// incorporados seguidos — p. ej. por el cotizador — podrían dispararlo más de una vez).
-	if (frm.doc.proposal_template || !item_code || frm.__ep_tpl_prompting) return;
-	frappe.call({ method: TPL + ".templates_for_item", args: { item_code } }).then((r) => {
-		const tpls = (r && r.message) || [];
-		if (!tpls.length || frm.doc.proposal_template || frm.__ep_tpl_prompting) return;
-		if (tpls.length === 1) {
-			frm.set_value("proposal_template", tpls[0]);
-			frappe.show_alert({
-				message: __("Plantilla seleccionada automáticamente: {0}", [tpls[0]]),
-				indicator: "blue",
-			});
-			return;
-		}
-		frm.__ep_tpl_prompting = true;
-		const pd = frappe.prompt(
-			[
-				{
-					fieldtype: "Select",
-					fieldname: "tpl",
-					label: __("Plantilla sugerida"),
-					options: [""].concat(tpls).join("\n"),
-				},
-			],
-			(v) => {
-				if (v.tpl && !frm.doc.proposal_template) frm.set_value("proposal_template", v.tpl);
-			},
-			__("Varias plantillas aplican a este producto"),
-			__("Usar plantilla")
-		);
-		// Libera el guard tanto si el vendedor confirma como si cancela (cierra el diálogo).
-		if (pd) pd.onhide = () => (frm.__ep_tpl_prompting = false);
-	});
+// Centro de costos (ADR-0038 punto 3): resolutor nativo Item/Item Group/Brand `selling_cost_center`, único o manual.
+CFG._autofill_cost_center = function (frm) {
+	if (!frm.doc.company) return;
+	CFG._reconcile_header_field(frm, "proposal_cost_center", "__ep_cc_auto", (item_codes) =>
+		frappe
+			.call({
+				method: "erpnext_proposals.erpnext_proposals.utils.cost_center.resolve_cost_center_for_items",
+				args: { company: frm.doc.company, item_codes: JSON.stringify(item_codes) },
+			})
+			.then((r) => (r && r.message) || "")
+	);
+};
+
+// Plantilla (ADR-0038 / Inc-05): MISMO criterio único-o-manual, vía `suggest_template_for_items` (reutiliza
+// `templates_for_item` con precedencia Item→Item Group→ancestro y toma la plantilla común a todos). El 2º
+// argumento (item_code) se conserva por compatibilidad con los llamadores (p. ej. el evento nativo del
+// renglón y el Cotizador Microsoft) pero ya no se usa: el reconciliador opera sobre todos los artículos.
+CFG._suggest_template = function (frm, _item_code) {
+	CFG._reconcile_header_field(frm, "proposal_template", "__ep_tpl_auto", (item_codes) =>
+		frappe
+			.call({
+				method: TPL + ".suggest_template_for_items",
+				args: { item_codes: JSON.stringify(item_codes) },
+			})
+			.then((r) => (r && r.message) || "")
+	);
 };
 
 // --- Utilidades comunes para actividades/perfiles (lista continua) ----------------------------------

@@ -1,7 +1,7 @@
 <!--
   ARCHIVO GENERADO AUTOMÁTICAMENTE. NO EDITAR MANUALMENTE.
   Regenerar con: python3 scripts/generate_reference.py
-  Fecha generación: 2026-12-19 21:01
+  Fecha generación: 2026-12-24 14:26
 -->
 
 
@@ -26,10 +26,12 @@ Accesibles desde el cliente JS con `frappe.call({method: '...'})` o desde Python
   - [`add_hours_bundle`](#add-hours-bundle)
 - **erpnext_proposals/erpnext_proposals/utils/configurator.py**
   - [`commercial_grade_options`](#commercial-grade-options)
+  - [`estimate_service_cost`](#estimate-service-cost)
   - [`commercial_grade_query`](#commercial-grade-query)
   - [`commercial_sales_item_query`](#commercial-sales-item-query)
   - [`commercial_families`](#commercial-families)
   - [`templates_for_item`](#templates-for-item)
+  - [`suggest_template_for_items`](#suggest-template-for-items)
   - [`external_cost_preview`](#external-cost-preview)
   - [`external_classification_root`](#external-classification-root)
   - [`item_group_children`](#item-group-children)
@@ -164,6 +166,13 @@ Captura de una **bolsa de horas** (ADR-0038): línea con ``qty = horas comercial
 Opciones de categoría para el configurador: cada categoría comercializable con su estado de costo
 
 
+### `estimate_service_cost(company, activities, conversion_rate)`
+
+**Módulo:** `erpnext_proposals.erpnext_proposals.utils.configurator`
+
+Estimación AGREGADA (solo presentación) del costo laboral de un servicio profesional, para el panel
+
+
 ### `commercial_grade_query(doctype, txt, searchfield, start, page_len, filters)`
 
 **Módulo:** `erpnext_proposals.erpnext_proposals.utils.configurator`
@@ -182,14 +191,21 @@ Link-query del selector «Producto o servicio» del configurador (ADR-0038): Ite
 
 **Módulo:** `erpnext_proposals.erpnext_proposals.utils.configurator`
 
-Familias comerciales ELEGIBLES para el asistente de propuesta: Item Groups **terminales**
+Familias comerciales del asistente (Inc-01): Item Groups **inmediatamente inferiores** a la raíz
 
 
 ### `templates_for_item(item_code)`
 
 **Módulo:** `erpnext_proposals.erpnext_proposals.utils.configurator`
 
-Proposal Templates que declaran ``item_code`` en su tabla de productos por defecto (``template_items``,
+Proposal Templates sugeridas para un Item, por PRECEDENCIA de nivel (Inc-05), sobre la única tabla de
+
+
+### `suggest_template_for_items(item_codes)`
+
+**Módulo:** `erpnext_proposals.erpnext_proposals.utils.configurator`
+
+Plantilla ÚNICA e inequívoca para un CONJUNTO de artículos, aplicando a la plantilla el MISMO criterio
 
 
 ### `external_cost_preview(item_code, qty, company, transaction_date, uom)`

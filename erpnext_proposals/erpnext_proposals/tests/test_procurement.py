@@ -194,6 +194,35 @@ class TestProcurement(unittest.TestCase):
 			"cada actividad traza a su propia fila de Required Item",
 		)
 
+	def test_aprovisionamientos_bajo_un_unico_padre(self):
+		# Dos componentes externos (dos «Aprovisionar») + un servicio vendido sin alcance (una «Entregar»):
+		# los aprovisionamientos cuelgan de UN solo grupo «Aprovisionamiento externo» y las entregas de UN
+		# solo grupo «Entrega de productos», conservando la trazabilidad de cada hija.
+		q = self._won_quotation(required=[(EXT, 1), (EXT, 4)], extra_sold=[SRV])
+		res = create_project_from_quotation(q.name)
+		project = res["project"]
+		self.__class__._docs.insert(0, ("Project", project))
+
+		def _parent_subject(task_name):
+			pt = frappe.db.get_value("Task", task_name, "parent_task")
+			return frappe.db.get_value("Task", pt, ["subject", "is_group"], as_dict=True)
+
+		aprovisionar = self._tasks(project, "Aprovisionar")
+		self.assertEqual(len(aprovisionar), 2, "una actividad por componente externo")
+		padres_aprov = {_parent_subject(t.name)["subject"] for t in aprovisionar}
+		self.assertEqual(padres_aprov, {"Aprovisionamiento externo"}, "un único grupo de aprovisionamiento")
+		# El padre es grupo y las hijas conservan su trazabilidad (fila del Required Item).
+		self.assertTrue(all(_parent_subject(t.name)["is_group"] == 1 for t in aprovisionar))
+		self.assertEqual(
+			{t.source_quotation_item_row for t in aprovisionar},
+			{r.name for r in q.required_items},
+			"cada aprovisionamiento traza a su propia fila",
+		)
+
+		entregar = self._tasks(project, "Entregar")
+		padres_entrega = {_parent_subject(t.name)["subject"] for t in entregar if SRV in t.subject}
+		self.assertEqual(padres_entrega, {"Entrega de productos"}, "un único grupo de entrega")
+
 	def test_propuesta_mixta_producto_servicio_y_externo(self):
 		# Un documento con producto (con alcance), servicio vendido (sin alcance -> «Entregar») y componente
 		# externo (-> «Aprovisionar»): los tres resultados operativos coexisten sin duplicarse.
