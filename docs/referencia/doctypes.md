@@ -1,7 +1,7 @@
 <!--
   ARCHIVO GENERADO AUTOMÁTICAMENTE. NO EDITAR MANUALMENTE.
   Regenerar con: python3 scripts/generate_reference.py
-  Fecha generación: 2026-12-19 21:01
+  Fecha generación: 2026-12-24 14:26
 -->
 
 
@@ -199,27 +199,27 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_settings/proposal_
 | Campo | Label | Tipo | Requerido | Opciones |
 |---|---|---|---|---|
 | `company` | Compañía | Link | ✅ | Company |
-| `commercial_root_item_group` | Item Group raíz del catálogo | Link |  | Item Group |
-| `external_classification_root_item_group` | Raíz de clasificación de insumos externos | Link |  | Item Group |
-| `required_item_rules` | Reglas Item / Item Group → Items requeridos | Table |  | Proposal Required Item Rule |
-| `operative_assignee_rules` | Reglas Item Group → Responsable operativo | Table |  | Proposal Operative Assignee Rule |
-| `economic_behavior_rules` | Comportamiento económico por Item / Item Group | Table |  | Proposal Economic Behavior Rule |
+| `commercial_root_item_group` | Grupo raíz del catálogo de venta | Link |  | Item Group |
+| `external_classification_root_item_group` | Grupo raíz de insumos externos | Link |  | Item Group |
+| `required_item_rules` | Reglas: al vender un Item, qué Items se precargan | Table |  | Proposal Required Item Rule |
+| `operative_assignee_rules` | Reglas: grupo de artículos → responsable de «Entregar» | Table |  | Proposal Operative Assignee Rule |
+| `economic_behavior_rules` | Comportamiento económico por Item o grupo | Table |  | Proposal Economic Behavior Rule |
 | `default_contract_term_months` | Plazo contractual por defecto (meses) | Int |  |  |
 | `default_economic_behavior` | Comportamiento económico por defecto | Select |  | … |
-| `default_billing_interval` | Periodicidad por defecto (si recurrente) | Select |  | … |
+| `default_billing_interval` | Periodicidad por defecto (si es recurrente) | Select |  | … |
 | `default_billing_interval_count` | Intervalos por periodo (por defecto) | Int |  |  |
 | `default_commitment_months` | Compromiso por defecto (meses) | Int |  |  |
 | `default_distribute_over_term` | Distribuir importe en el plazo (por defecto) | Check |  |  |
 | `default_financing_cost_rate` | Costo anual de financiamiento por defecto (%) | Percent |  |  |
 | `duration_sensitivity_down_percent` | Sensibilidad inferior (%) | Percent |  |  |
 | `duration_sensitivity_up_percent` | Sensibilidad superior (%) | Percent |  |  |
-| `auto_create_project_on_won` | Crear Proyecto automáticamente (deprecado) | Check |  |  |
-| `auto_create_sales_order_on_won` | Generar automáticamente Orden de Venta | Check |  |  |
-| `auto_submit_sales_order_on_won` | Formalizar automáticamente Orden de Venta | Check |  |  |
-| `send_won_notification_email` | Enviar correo de notificación | Check |  |  |
-| `won_notification_email` | Correo de notificación | Data |  | Email |
+| `auto_create_project_on_won` | Crear Proyecto automáticamente (en desuso) | Check |  |  |
+| `auto_create_sales_order_on_won` | Generar la Orden de Venta automáticamente | Check |  |  |
+| `auto_submit_sales_order_on_won` | Confirmar la Orden de Venta automáticamente | Check |  |  |
+| `send_won_notification_email` | Enviar correo de aviso al ganar | Check |  |  |
+| `won_notification_email` | Correo de aviso | Data |  | Email |
 | `won_notification_email_template` | Plantilla de correo | Link |  | Email Template |
-| `commercial_grades` | Categorías comercializables (Employee Grade) | Table |  | Proposal Commercial Grade |
+| `commercial_grades` | Categorías comercializables | Table |  | Proposal Commercial Grade |
 
 
 ### Proposal Template
@@ -230,6 +230,7 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_template/proposal_
 | Campo | Label | Tipo | Requerido | Opciones |
 |---|---|---|---|---|
 | `template_name` | Template Name | Data | ✅ |  |
+| `enabled` | Habilitado | Check |  |  |
 | `description` | Description | Small Text |  |  |
 | `print_format` | Print Format | Link |  | Print Format |
 | `sow_print_format` | SOW Print Format | Link |  | Print Format |
@@ -246,8 +247,9 @@ Fuente: `erpnext_proposals/erpnext_proposals/doctype/proposal_template_item/prop
 
 | Campo | Label | Tipo | Requerido | Opciones |
 |---|---|---|---|---|
-| `item` | Item | Link | ✅ | Item |
+| `item` | Item | Link |  | Item |
 | `item_name` | Item Name | Data |  |  |
+| `item_group` | Item Group | Link |  | Item Group |
 
 
 ### Proposal Template Section _Child table_

@@ -8,6 +8,7 @@
   "company",
   "commercial_section",
   "commercial_root_item_group",
+  "commercial_col_break",
   "external_classification_root_item_group",
   "autoload_section",
   "required_item_rules",
@@ -15,10 +16,11 @@
   "operative_assignee_rules",
   "economic_section",
   "economic_behavior_rules",
-  "economic_col_break",
+  "economic_defaults_section",
   "default_contract_term_months",
   "default_economic_behavior",
   "default_billing_interval",
+  "economic_col_break",
   "default_billing_interval_count",
   "default_commitment_months",
   "default_distribute_over_term",
@@ -31,6 +33,7 @@
   "auto_create_project_on_won",
   "auto_create_sales_order_on_won",
   "auto_submit_sales_order_on_won",
+  "automation_col_break",
   "send_won_notification_email",
   "won_notification_email",
   "won_notification_email_template",
@@ -39,7 +42,7 @@
  ],
  "fields": [
   {
-   "description": "Compañía a la que aplica esta configuración. La resolución es estricta por Company: una Quotation usa únicamente el Proposal Settings de su propia Company; si no existe, no hay precarga de Items requeridos (sin fallback global).",
+   "description": "Compañía a la que aplica esta configuración. Cada propuesta usa la configuración de su propia compañía; si la compañía no tiene una, no se precargan Items requeridos.",
    "fieldname": "company",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -54,17 +57,21 @@
    "label": "Catálogo comercial"
   },
   {
-   "description": "Item Group raíz desde el que el configurador comercial navega el catálogo de esta Company (ADR-0038). Define el punto de partida de la navegación por grupos nativos y el tope al subir la herencia del perfil de captura. Vacío = sin raíz configurada (la resolución de perfil cae al valor por defecto, Convencional).",
+   "description": "Grupo de artículos desde el que el configurador empieza a mostrar el catálogo de venta de esta compañía. Déjalo vacío para no fijar un punto de partida.",
    "fieldname": "commercial_root_item_group",
    "fieldtype": "Link",
-   "label": "Item Group raíz del catálogo",
+   "label": "Grupo raíz del catálogo de venta",
    "options": "Item Group"
   },
   {
-   "description": "Item Group raíz desde el que el selector gráfico de insumos externos inicia la navegación. Acota la jerarquía ofrecida al vendedor (reduce ruido). Vacío = se navega desde «All Item Groups».",
+   "fieldname": "commercial_col_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Grupo de artículos desde el que empieza el selector de insumos que compras a terceros. Acota lo que ve el vendedor. Déjalo vacío para empezar desde todos los grupos.",
    "fieldname": "external_classification_root_item_group",
    "fieldtype": "Link",
-   "label": "Raíz de clasificación de insumos externos",
+   "label": "Grupo raíz de insumos externos",
    "options": "Item Group"
   },
   {
@@ -73,10 +80,10 @@
    "label": "Precarga de Items requeridos"
   },
   {
-   "description": "Reglas para precargar Items requeridos al agregar un Item vendido. Se resuelve por Item específico; si no hay, por su Item Group. Solo PRECARGA: la propuesta manda después (si el usuario borra un Item requerido, no vuelve a insertarse solo).",
+   "description": "Define qué Items se precargan al agregar un Item vendido. Se busca primero una regla para ese Item; si no hay, para su grupo; si tampoco, para el grupo superior más cercano con reglas. Es solo precarga: si luego borras un Item en la propuesta, no vuelve a aparecer.",
    "fieldname": "required_item_rules",
    "fieldtype": "Table",
-   "label": "Reglas Item / Item Group → Items requeridos",
+   "label": "Reglas: al vender un Item, qué Items se precargan",
    "options": "Proposal Required Item Rule"
   },
   {
@@ -85,10 +92,10 @@
    "label": "Responsable de tareas operativas «Entregar»"
   },
   {
-   "description": "Reglas Item Group → Responsable para asignar automáticamente la Task operativa «Entregar» de los productos de ese grupo, al crear el Project al ganar. Usa la asignación nativa (ToDo / _assign). Genérico: aplica a cualquier Item Group, no solo licencias. Sin regla para un grupo → la operativa queda sin asignar (comportamiento por defecto). No afecta las tareas de alcance (Scope Items) ni las tareas padre.",
+   "description": "Asigna automáticamente quién atiende la tarea «Entregar» de los productos de un grupo, cuando se crea el proyecto al ganar. Si un grupo no tiene regla, la tarea queda sin asignar.",
    "fieldname": "operative_assignee_rules",
    "fieldtype": "Table",
-   "label": "Reglas Item Group → Responsable operativo",
+   "label": "Reglas: grupo de artículos → responsable de «Entregar»",
    "options": "Proposal Operative Assignee Rule"
   },
   {
@@ -97,26 +104,27 @@
    "label": "Evaluación económica"
   },
   {
-   "description": "Comportamiento económico por Item / Item Group para la Evaluación Económica (ADR-0018). Se resuelve por Item específico; si no hay, por su Item Group; si ninguna, one_time. El importe siempre sale de la propuesta (precio de la línea / costo externo); aquí NO se captura precio.",
+   "description": "Define cómo se comporta económicamente cada Item o grupo: pago único, recurrente o inversión. Se busca primero por Item y luego por su grupo. El importe siempre viene de la propuesta; aquí no se capturan precios.",
    "fieldname": "economic_behavior_rules",
    "fieldtype": "Table",
-   "label": "Comportamiento económico por Item / Item Group",
+   "label": "Comportamiento económico por Item o grupo",
    "options": "Proposal Economic Behavior Rule"
   },
   {
-   "fieldname": "economic_col_break",
-   "fieldtype": "Column Break"
+   "fieldname": "economic_defaults_section",
+   "fieldtype": "Section Break",
+   "label": "Valores por defecto de la evaluación"
   },
   {
    "default": "0",
-   "description": "Plazo contractual por defecto (meses) que se precarga en cada Quotation nueva de esta compañía. La preventa puede cambiarlo por propuesta. 0 = sin default (se deja vacío).",
+   "description": "Meses que se precargan como plazo en cada propuesta nueva de esta compañía. El vendedor puede cambiarlo por propuesta. 0 = se deja vacío.",
    "fieldname": "default_contract_term_months",
    "fieldtype": "Int",
    "label": "Plazo contractual por defecto (meses)",
    "non_negative": 1
   },
   {
-   "description": "Comportamiento económico POR DEFECTO de la Company (nivel 4 de la precedencia). Se aplica a un Item solo cuando NO se resolvió por el propio Item ni por una regla específica (Item / Item Group). Es el reemplazo del antiguo one_time implícito: si este default está vacío y nada más resuelve, la línea queda SIN comportamiento y la propuesta NO puede formalizarse hasta configurarlo o fijarlo por excepción. NO es el compromiso de línea: es el comportamiento (one_time/recurring/infrastructure).",
+   "description": "Comportamiento que se aplica a una línea cuando no se resolvió por el propio Item ni por una regla. Si lo dejas vacío y nada más lo define, la línea queda sin comportamiento y la propuesta no se podrá formalizar hasta configurarlo.",
    "fieldname": "default_economic_behavior",
    "fieldtype": "Select",
    "label": "Comportamiento económico por defecto",
@@ -124,16 +132,20 @@
   },
   {
    "depends_on": "eval:doc.default_economic_behavior=='recurring'",
-   "description": "Periodicidad de facturación por defecto cuando el comportamiento por defecto es recurrente (Month/Year/Week/Day). Ignorado para one_time/infrastructure.",
+   "description": "Cada cuánto se factura cuando el comportamiento por defecto es recurrente. No aplica a pago único ni inversión.",
    "fieldname": "default_billing_interval",
    "fieldtype": "Select",
-   "label": "Periodicidad por defecto (si recurrente)",
+   "label": "Periodicidad por defecto (si es recurrente)",
    "options": "\nMonth\nYear\nWeek\nDay"
+  },
+  {
+   "fieldname": "economic_col_break",
+   "fieldtype": "Column Break"
   },
   {
    "default": "0",
    "depends_on": "eval:doc.default_economic_behavior=='recurring'",
-   "description": "Número de intervalos por periodo de facturación por defecto cuando es recurrente (p. ej. 1 = cada mes si el intervalo es Month). Ignorado para one_time/infrastructure.",
+   "description": "Número de intervalos por periodo de facturación cuando es recurrente (por ejemplo, 1 = cada mes si la periodicidad es mensual). No aplica a pago único ni inversión.",
    "fieldname": "default_billing_interval_count",
    "fieldtype": "Int",
    "label": "Intervalos por periodo (por defecto)",
@@ -141,7 +153,7 @@
   },
   {
    "default": "0",
-   "description": "Compromiso contractual por defecto (meses) de la línea cuando no se resolvió por Item ni por regla. Distinto del «Plazo contractual por defecto»: este es el compromiso de CADA línea (duración mínima del comportamiento de esa línea), no el plazo del documento. 0 = sin compromiso por defecto.",
+   "description": "Duración mínima por defecto de cada línea (su compromiso), distinta del plazo del documento. 0 = sin compromiso por defecto.",
    "fieldname": "default_commitment_months",
    "fieldtype": "Int",
    "label": "Compromiso por defecto (meses)",
@@ -149,34 +161,34 @@
   },
   {
    "default": "0",
-   "description": "Default por Company del indicador de distribución (nivel 4 de la precedencia). Solo aplica a líneas one_time: proyecta su importe TOTAL distribuido durante el plazo/compromiso en «Vista previa rentabilidad» (bolsa de horas, consultoría, asesoría), en vez del Mes 0. Estimación de rentabilidad; NO cambia el TCV ni es calendario de facturación.",
+   "description": "Para líneas de pago único, reparte su importe a lo largo del plazo en la vista de rentabilidad (por ejemplo, una bolsa de horas), en lugar de contarlo todo al inicio. Es solo una vista de rentabilidad: no cambia lo que se factura.",
    "fieldname": "default_distribute_over_term",
    "fieldtype": "Check",
    "label": "Distribuir importe en el plazo (por defecto)"
   },
   {
-   "description": "Defaults que Finanzas mantiene para el financiamiento de CAPEX (ADR-0018 Fase 2B). La preventa solo activa el financiamiento y revisa/ajusta por excepción. Representan NUESTRO costo de fondeo, nunca una tasa al cliente.",
+   "description": "Valores que mantiene Finanzas para el financiamiento de inversiones (CAPEX). El vendedor solo activa el financiamiento y lo ajusta por excepción. Representan nuestro costo de conseguir el dinero, nunca una tasa que se cobre al cliente.",
    "fieldname": "financing_section",
    "fieldtype": "Section Break",
-   "label": "Financiamiento CAPEX (defaults)"
+   "label": "Financiamiento de inversiones (valores por defecto)"
   },
   {
    "default": "0",
-   "description": "Costo anual estándar del financiamiento (%) — lo que NOS cuesta obtener el dinero. Se precarga al activar el financiamiento. No es una tasa cobrada al cliente.",
+   "description": "Lo que nos cuesta al año conseguir el dinero (%). Se precarga al activar el financiamiento. No es una tasa que se cobre al cliente.",
    "fieldname": "default_financing_cost_rate",
    "fieldtype": "Percent",
    "label": "Costo anual de financiamiento por defecto (%)",
    "non_negative": 1
   },
   {
-   "description": "Ventana por defecto del análisis de sensibilidad de duración en el reporte Rentabilidad Estimada, como porcentaje del plazo base de cada propuesta. No altera el ingreso contractual: solo define los escenarios de duración menor/mayor.",
+   "description": "Define los escenarios de duración menor y mayor en el análisis de rentabilidad, como porcentaje del plazo de cada propuesta. No cambia el ingreso contratado.",
    "fieldname": "duration_sensitivity_section",
    "fieldtype": "Section Break",
-   "label": "Sensibilidad de duración (defaults)"
+   "label": "Sensibilidad de duración (valores por defecto)"
   },
   {
    "default": "33.33",
-   "description": "Porcentaje del plazo base que se resta para el escenario de duración menor (default 33.33 %).",
+   "description": "Porcentaje del plazo que se resta para el escenario de duración menor (por defecto 33.33 %).",
    "fieldname": "duration_sensitivity_down_percent",
    "fieldtype": "Percent",
    "label": "Sensibilidad inferior (%)",
@@ -184,60 +196,64 @@
   },
   {
    "default": "33.33",
-   "description": "Porcentaje del plazo base que se suma para el escenario de duración mayor (default 33.33 %).",
+   "description": "Porcentaje del plazo que se suma para el escenario de duración mayor (por defecto 33.33 %).",
    "fieldname": "duration_sensitivity_up_percent",
    "fieldtype": "Percent",
    "label": "Sensibilidad superior (%)",
    "non_negative": 1
   },
   {
-   "description": "Acciones que se ejecutan automáticamente al transicionar una Quotation de esta compañía a «Ganada». Cada acción es un toggle independiente; no hay switch maestro. Todos en OFF = automatización desactivada.",
+   "description": "Acciones que se ejecutan automáticamente cuando una propuesta de esta compañía pasa a «Ganada». Cada acción se activa por separado.",
    "fieldname": "automation_on_won_section",
    "fieldtype": "Section Break",
    "label": "Automatización al ganar la propuesta"
   },
   {
    "default": "0",
-   "description": "DEPRECADO (ya no se lee). La creación del Proyecto al pasar a «Ganada» es ahora OBLIGATORIA e incondicional: toda Quotation que llega a «Ganada» crea su Proyecto y programa, y la transición falla si el programa no puede construirse. Campo conservado solo por compatibilidad; se retirará en una versión futura.",
+   "description": "Campo en desuso. El proyecto siempre se crea al ganar la propuesta; este interruptor ya no tiene efecto.",
    "fieldname": "auto_create_project_on_won",
    "fieldtype": "Check",
    "hidden": 1,
-   "label": "Crear Proyecto automáticamente (deprecado)"
+   "label": "Crear Proyecto automáticamente (en desuso)"
   },
   {
    "default": "0",
-   "description": "Si está activo, al ganar la propuesta se crea automáticamente la Orden de Venta (mapeo nativo de ERPNext) en un job posterior al commit, en BORRADOR. Acción INDEPENDIENTE de la creación del Project y del correo. Si está desactivado, la OV se crea manualmente con el botón nativo. OFF por defecto (suspendido hasta definir el handoff operativo; ver ADR-0029).",
+   "description": "Si se activa, al ganar la propuesta se crea la Orden de Venta en borrador. Si no, la creas manualmente con el botón estándar.",
    "fieldname": "auto_create_sales_order_on_won",
    "fieldtype": "Check",
-   "label": "Generar automáticamente Orden de Venta"
+   "label": "Generar la Orden de Venta automáticamente"
   },
   {
    "default": "0",
    "depends_on": "eval:doc.auto_create_sales_order_on_won",
-   "description": "Si está activo (y la generación automática también), la Orden de Venta creada se FORMALIZA (submit) respetando las validaciones nativas de ERPNext. Si la formalización falla, la OV se conserva en BORRADOR. OFF por defecto.",
+   "description": "Si se activa (junto con la generación automática), la Orden de Venta se confirma sola. Si la confirmación falla, se conserva en borrador.",
    "fieldname": "auto_submit_sales_order_on_won",
    "fieldtype": "Check",
-   "label": "Formalizar automáticamente Orden de Venta"
+   "label": "Confirmar la Orden de Venta automáticamente"
+  },
+  {
+   "fieldname": "automation_col_break",
+   "fieldtype": "Column Break"
   },
   {
    "default": "0",
-   "description": "Si está activo, al pasar la Quotation a «Ganada» se envía un correo de notificación en un job posterior al commit. Acción INDEPENDIENTE de la creación del Project. OFF por defecto.",
+   "description": "Si se activa, al pasar la propuesta a «Ganada» se envía un correo de aviso.",
    "fieldname": "send_won_notification_email",
    "fieldtype": "Check",
-   "label": "Enviar correo de notificación"
+   "label": "Enviar correo de aviso al ganar"
   },
   {
    "depends_on": "eval:doc.send_won_notification_email",
-   "description": "Dirección de destino del correo de propuesta ganada (puede ser una lista de distribución). Obligatorio cuando el envío está activado.",
+   "description": "Dirección a la que se envía el aviso de propuesta ganada (puede ser una lista de distribución). Obligatoria si el envío está activado.",
    "fieldname": "won_notification_email",
    "fieldtype": "Data",
-   "label": "Correo de notificación",
+   "label": "Correo de aviso",
    "mandatory_depends_on": "eval:doc.send_won_notification_email",
    "options": "Email"
   },
   {
    "depends_on": "eval:doc.send_won_notification_email",
-   "description": "Plantilla nativa (Email Template) para el asunto y cuerpo del correo, renderizada con la Quotation como contexto. Opcional: si se deja vacía, se usa un texto simple por defecto.",
+   "description": "Plantilla para el asunto y el cuerpo del correo. Si la dejas vacía, se usa un texto simple por defecto.",
    "fieldname": "won_notification_email_template",
    "fieldtype": "Link",
    "label": "Plantilla de correo",
@@ -249,11 +265,11 @@
    "label": "Categorías comercializables"
   },
   {
+   "description": "Categorías (niveles) que el configurador ofrece para cotizar en esta compañía. Si una categoría no tiene su costo completo, se avisa y no se podrá formalizar la propuesta.",
    "fieldname": "commercial_grades",
    "fieldtype": "Table",
-   "label": "Categorías comercializables (Employee Grade)",
-   "options": "Proposal Commercial Grade",
-   "description": "Employee Grades que el configurador ofrece para cotizar en esta Company. La disponibilidad comercial NO depende de que exista costo (ADR-0039); una categoría comercializable con costo incompleto se advierte y bloquea la formalización."
+   "label": "Categorías comercializables",
+   "options": "Proposal Commercial Grade"
   }
  ],
  "index_web_pages_for_search": 1,

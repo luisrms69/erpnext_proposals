@@ -16,20 +16,19 @@ Si ya existe un proyecto vinculado, el botón cambia de label a **"Ver / Actuali
 
 Al presionar el botón, el sistema crea el proyecto y las tareas automáticamente y muestra un mensaje con el nombre del proyecto y un enlace para abrirlo.
 
-### Creación automática al ganar (opcional, por Company)
+### Creación automática al ganar
 
-En **Proposal Settings** de cada Company, sección **«Automatización al ganar la propuesta»**, el check
-**«Crear Proyecto automáticamente»** (`auto_create_project_on_won`, **desactivado por defecto**) hace que, al
-pasar una Cotización de esa Company a **Ganada**, el proyecto se cree **solo**, con el mismo comportamiento
-que el botón (idempotente: si ya existe, no lo duplica). La creación ocurre en segundo plano justo después de
-guardar la transición. Si falta algún requisito (p. ej. una actividad sin fase), la Cotización **permanece
-Ganada** y el proyecto **no** se crea a medias: el usuario completa lo que falte y usa el botón manual como
-respaldo. Cada acción de automatización es un toggle independiente; no hay un interruptor maestro.
+Al pasar una Cotización a **Ganada**, el proyecto se crea **siempre y automáticamente** (comportamiento
+obligatorio; el antiguo check «Crear Proyecto automáticamente» quedó **en desuso** y ya no se muestra). La
+creación es idempotente (si ya existe, no lo duplica) y ocurre en segundo plano justo después de guardar la
+transición. Si falta algún requisito (p. ej. una actividad sin fase), la Cotización **permanece Ganada** y el
+proyecto **no** se crea a medias: el usuario completa lo que falte y usa el botón manual como respaldo.
 
-En esa misma sección hay otra acción independiente: **«Enviar correo de notificación»**
-(`send_won_notification_email`, desactivado por defecto). Si se activa, hay que indicar un **correo de
-notificación** de destino (obligatorio; puede ser una lista de distribución) y, opcionalmente, una **plantilla
-de correo** (`Email Template`). Al pasar la Cotización a **Ganada** se envía el correo en segundo plano
+En **Proposal Settings** de cada Company, sección **«Automatización al ganar la propuesta»**, hay una acción
+independiente: **«Enviar correo de aviso al ganar»**
+(`send_won_notification_email`, desactivado por defecto). Si se activa, hay que indicar un **correo de aviso**
+de destino (obligatorio; puede ser una lista de distribución) y, opcionalmente, una **plantilla de correo**
+(`Email Template`). Al pasar la Cotización a **Ganada** se envía el correo en segundo plano
 (independiente de la creación del proyecto: si una falla, la otra sí se ejecuta). Con plantilla, el asunto y el
 cuerpo se toman de ella con los datos de la Cotización; sin plantilla, se usa un texto simple por defecto con un
 enlace a la Cotización.
@@ -57,27 +56,30 @@ enlace a la Cotización.
 
 ### Tareas creadas
 
-Cada **Ítem contratado** genera una **tarea de grupo** (padre) en el proyecto. Debajo de ella:
+El proyecto se organiza así:
 
-- cada fila de alcance del Ítem marcada como **"Incluir en propuesta"** (o interna de costo) se crea como **subtarea**;
-- si el Ítem **no tiene alcance propio** (p. ej. una licencia), se crea **una tarea operativa inicial** (`"Entregar — {ítem}"`) para que el PMO la amplíe después.
+- **Ítem contratado con alcance propio** → genera su **tarea de grupo** (padre) con sus actividades como **subtareas** (una por cada fila de alcance marcada como **"Incluir en propuesta"** o interna de costo). Son los servicios profesionales.
+- **Ítem vendido sin alcance propio** (p. ej. una licencia) → genera una **tarea operativa inicial** (`"Entregar — {ítem}"`), y **todas** esas tareas cuelgan de una **única** tarea de grupo **«Entrega de productos»** (no una por producto), para que el PMO las amplíe después.
+- **Componente externo que se adquiere a terceros** (Item requerido) → genera una tarea `"Aprovisionar — {ítem}"` (y `"Renovar — …"` para suscripciones), y **todas** cuelgan de una **única** tarea de grupo **«Aprovisionamiento externo»**.
+
+Así se evita la proliferación de una tarea de grupo por producto: solo los Ítems **con alcance** mantienen su grupo propio.
 
 | Campo de la subtarea | Origen |
 |---|---|
-| Asunto | "{Título de la actividad} — {ítem}"; "Entregar — {ítem}" (tarea operativa cuando el Ítem no tiene alcance propio) |
+| Asunto | "{Título de la actividad} — {ítem}"; "Entregar — {ítem}" (operativa sin alcance); "Aprovisionar — {ítem}" (componente externo) |
 | Descripción | Descripción de la actividad + Entregable + Perfil (combinados) |
-| Tiempo esperado | Horas estimadas de la actividad (0 en la tarea operativa) |
+| Tiempo esperado | Horas estimadas de la actividad (0 en las tareas operativas y de aprovisionamiento) |
 | Estado | Open |
 
-Las subtareas se agrupan por **Ítem contratado**, luego por secuencia y posición. La **fase** ya **no** agrupa tareas: es solo etiqueta y orden de presentación en el PDF/Rentabilidad.
+Las actividades con alcance se agrupan por **Ítem contratado**, luego por secuencia y posición; las entregas y los aprovisionamientos, bajo su grupo compartido respectivo. La **fase** ya **no** agrupa tareas: es solo etiqueta y orden de presentación en el PDF/Rentabilidad. Cada tarea conserva su **responsable** y su **trazabilidad** a la fila de origen de la cotización.
 
 ### Tarea de grupo por Ítem y rango de fechas
 
-Cada **Ítem contratado** se materializa como una **tarea de grupo** (padre) que contiene sus subtareas. Al
-crear el proyecto, su rango de fechas se **calcula automáticamente** como el rango real de sus subtareas
-(inicio = la fecha de inicio más temprana; fin = la fecha de fin más tardía). Un Ítem cuyas subtareas no
-tengan fecha queda **sin fechas** (no se inventan). La Proposal Phase ya **no** genera tareas de grupo ni
-congela color en el proyecto.
+Cada **tarea de grupo** (la de un Ítem con alcance, o los grupos compartidos «Entrega de productos» y
+«Aprovisionamiento externo») contiene sus subtareas. Al crear el proyecto, su rango de fechas se **calcula
+automáticamente** como el rango real de sus subtareas (inicio = la fecha de inicio más temprana; fin = la
+fecha de fin más tardía). Un grupo cuyas subtareas no tengan fecha queda **sin fechas** (no se inventan). La
+Proposal Phase ya **no** genera tareas de grupo ni congela color en el proyecto.
 
 El **proyecto** recibe además una **fecha de fin esperada** = la fecha de fin más tardía del plan, de modo que
 el rango del proyecto contenga todo el trabajo. La fecha de inicio del proyecto es su ancla (la fecha de la

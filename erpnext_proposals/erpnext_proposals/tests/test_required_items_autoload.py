@@ -32,8 +32,12 @@ GROUP = "_RIB Group"
 COMPANY_B = "_RIB Co B"
 COMPANY_B_ABBR = "_RIBB"
 
+ANCGROUP = "_RIB AncGroup"  # grupo ANCESTRO (is_group=1) con regla por Item Group
+SUBGROUP = "_RIB SubGroup"  # subgrupo hoja de ANCGROUP → hereda la regla del ancestro
+
 IT_SOLD = "_RIB Sold"  # vendido no comprable (dispara reglas de autoload)
 IT_GSOLD = "_RIB GSold"  # vendido no comprable, en GROUP (dispara regla por Item Group)
+IT_SUBSOLD = "_RIB SubSold"  # vendido no comprable, en SUBGROUP (herencia desde ANCGROUP)
 IT_REQ = "_RIB Req"  # requerido comprable con scope propio
 IT_REQ2 = "_RIB Req2"  # segundo requerido (precedencia y reglas por Company distintas)
 IT_SOLD_BUY = "_RIB SoldBuy"  # vendido comprable (para probar que no se duplica en required)
@@ -98,6 +102,26 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 				}
 			).insert(ignore_permissions=True)
 
+		# Jerarquía ANCGROUP → SUBGROUP para la herencia por ancestro (la regla vive en el ancestro).
+		if not frappe.db.exists("Item Group", ANCGROUP):
+			frappe.get_doc(
+				{
+					"doctype": "Item Group",
+					"item_group_name": ANCGROUP,
+					"parent_item_group": "All Item Groups",
+					"is_group": 1,
+				}
+			).insert(ignore_permissions=True)
+		if not frappe.db.exists("Item Group", SUBGROUP):
+			frappe.get_doc(
+				{
+					"doctype": "Item Group",
+					"item_group_name": SUBGROUP,
+					"parent_item_group": ANCGROUP,
+					"is_group": 0,
+				}
+			).insert(ignore_permissions=True)
+
 		def _item(code, sales, purchase, group=ig):
 			if not frappe.db.exists("Item", code):
 				frappe.get_doc(
@@ -115,6 +139,7 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 
 		_item(IT_SOLD, 1, 0)
 		_item(IT_GSOLD, 1, 0, group=GROUP)
+		_item(IT_SUBSOLD, 1, 0, group=SUBGROUP)
 		_item(IT_REQ, 0, 1)
 		_item(IT_REQ2, 0, 1)
 		_item(IT_SOLD_BUY, 1, 1)
@@ -259,6 +284,25 @@ class TestRequiredItemsAutoload(unittest.TestCase):
 		codes = [r[0] for r in self._required(q.name)]
 		self.assertIn(IT_REQ, codes)  # gana la regla específica de Item
 		self.assertNotIn(IT_REQ2, codes)  # la regla de grupo no se mezcla
+
+	def test_03b_group_rule_inherited_by_descendant(self):
+		# La regla vive en el ANCESTRO (ANCGROUP); el Item vendido está en el subgrupo SUBGROUP sin regla
+		# propia → hereda la regla del ancestro más cercano configurado.
+		self._set_settings(self.company_a, rules=[("Item Group", ANCGROUP, IT_REQ)])
+		q = self._make_quotation(self.company_a, sold=[IT_SUBSOLD])
+		self.assertIn(IT_REQ, [r[0] for r in self._required(q.name)])
+
+	def test_03c_nearest_group_wins_over_ancestor(self):
+		# Regla en el subgrupo (→ IT_REQ) y en el ancestro (→ IT_REQ2): gana el grupo MÁS CERCANO (subgrupo),
+		# sin mezclar niveles.
+		self._set_settings(
+			self.company_a,
+			rules=[("Item Group", SUBGROUP, IT_REQ), ("Item Group", ANCGROUP, IT_REQ2)],
+		)
+		q = self._make_quotation(self.company_a, sold=[IT_SUBSOLD])
+		codes = [r[0] for r in self._required(q.name)]
+		self.assertIn(IT_REQ, codes)
+		self.assertNotIn(IT_REQ2, codes)
 
 	def test_04_no_duplicate_when_present(self):
 		self._set_settings(self.company_a, rules=[("Item", IT_SOLD, IT_REQ)])

@@ -592,6 +592,53 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	occ_order = {src["source_row"]: i for i, src in enumerate(occ_rows)}
 	occ_meta = {src["source_row"]: src for src in occ_rows}
 	item_parent_by_row: dict = {}
+	# Grupos COMPARTIDOS por Project (uno por tipo de actividad operativa), para NO proliferar una Task padre
+	# por cada producto. Clave = subject estable del grupo.
+	shared_groups: dict = {}
+
+	def _shared_group_task(label: str) -> str:
+		"""Task padre ÚNICA por Project (``is_group=1``) que agrupa actividades operativas del mismo tipo
+		(p. ej. «Aprovisionamiento externo», «Entrega de productos»), en lugar de un grupo por cada producto.
+		Idempotente por ``(project, subject=label, is_group=1)`` sin fila origen; reutiliza en reintentos y
+		adendas. No se asigna a nadie (los responsables viven en las Tasks hijas).
+
+		**No** fija ``source_quotation``: el grupo es un agregador de PROYECTO que puede abarcar ocurrencias de
+		varias materializaciones (Won + addendas), y ERPNext re-guarda el padre al insertar cada hija
+		(``Task.populate_depends_on``), revalidando sus enlaces. Pinnearlo a una sola Quotation lo rompería si
+		esa Quotation se elimina o si el grupo se reutiliza entre materializaciones. La trazabilidad vive en las
+		Tasks hijas (``source_quotation`` + ``source_quotation_item_row``)."""
+		if label in shared_groups:
+			return shared_groups[label]
+		existing = frappe.db.get_value(
+			"Task",
+			{
+				"project": project.name,
+				"is_group": 1,
+				"subject": label,
+				"source_quotation_item_row": ["in", ("", None)],
+			},
+			"name",
+		)
+		if existing:
+			counters["parent_reused"] += 1
+			name = existing
+		else:
+			grp = frappe.get_doc(
+				{
+					"doctype": "Task",
+					"subject": label,
+					"project": project.name,
+					"is_group": 1,
+					"expected_time": 0,
+					"status": "Open",
+					"source_quotation_item_row": "",
+				}
+			)
+			grp.insert(ignore_permissions=True)
+			counters["parent_created"] += 1
+			name = grp.name
+		shared_groups[label] = name
+		return name
 
 	def _item_parent_task(source_row: str, item_code: str | None = None) -> str:
 		"""Task padre por **ocurrencia de Item** (`is_group=1`). Idempotente por
@@ -742,7 +789,10 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	# padre, 0 h, idempotencia) es idéntico al previo. Idempotente por (project, source_quotation_item_row, is_group=0).
 	for act in operative_occurrences(quotation):
 		source_row = act["source_row"]
-		parent = _item_parent_task(source_row, act["item_code"])
+		# Un producto VENDIDO sin alcance ejecutable solo aporta su «Entregar»: no justifica una Task padre
+		# propia. Todas las «Entregar» cuelgan de un único grupo «Entrega de productos» (evita la
+		# proliferación de grupos por producto). Los productos CON alcance conservan su padre por Item.
+		parent = _shared_group_task(_("Entrega de productos"))
 		if frappe.db.get_value(
 			"Task",
 			{"project": project.name, "source_quotation_item_row": source_row, "is_group": 0},
@@ -789,7 +839,10 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	# de los Required Items es distinto del de las líneas vendidas, así que NO colisiona con «Entregar».
 	for act in procurement_occurrences(quotation):
 		source_row = act["source_row"]
-		parent = _item_parent_task(source_row, act["item_code"])
+		# Todos los aprovisionamientos (productos, servicios, licencias, insumos, subcontrataciones de
+		# terceros) cuelgan de una ÚNICA Task padre «Aprovisionamiento externo», en lugar de un grupo por
+		# producto. Cada hija conserva su responsable, su trazabilidad y su fecha de compromiso.
+		parent = _shared_group_task(_("Aprovisionamiento externo"))
 		# Idempotente por (project, source_row, subject, is_group=0): el `subject` distingue el aprovisionamiento
 		# inicial de cada RENOVACIÓN NCE (Inc-03), así varias ocurrencias del mismo renglón NO se colapsan en una.
 		if frappe.db.get_value(
@@ -839,9 +892,10 @@ def _materialize_scope_into_project(quotation, project, exec_rows) -> dict:
 	undatable = _schedule_tasks(project, contracted, dep_edges)
 
 	# ── Rango de cada Task padre (envelope de sus hijas) + rango del Project ──
-	# Se pasan TODOS los padres-Item materializados (de scope Y de Task operativa). El rollup lee las hijas
-	# persistidas en BD, así incluye las operativas «Entregar» (que no están en `contracted`) y es robusto.
-	_rollup_parent_dates(set(item_parent_by_row.values()), project)
+	# Se pasan TODOS los padres materializados: por Item (scope) Y los grupos compartidos («Entrega de
+	# productos», «Aprovisionamiento externo»). El rollup lee las hijas persistidas en BD, así incluye las
+	# operativas «Entregar» y las de aprovisionamiento (que no están en `contracted`) y es robusto.
+	_rollup_parent_dates(set(item_parent_by_row.values()) | set(shared_groups.values()), project)
 
 	return {
 		"project": project.name,

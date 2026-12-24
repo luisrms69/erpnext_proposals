@@ -334,8 +334,10 @@ def _proposal_settings(company: str | None):
 
 def _configured_required_items(item_code: str, company: str | None) -> list:
 	"""Items requeridos configurados para un Item vendido, por el Proposal Settings de la Company
-	(ADR-0017, Fase 1 bis). Precedencia: reglas específicas de Item; si no hay, reglas de su Item Group; si
-	ninguna, vacío. No se mezclan ambos niveles. Solo PRECARGA (la propuesta manda después).
+	(ADR-0017, Fase 1 bis). Precedencia: regla específica de Item; si no hay, regla de su Item Group
+	inmediato; si tampoco, la regla del Item Group ANCESTRO configurado más cercano (herencia por la cadena
+	de grupos, igual que el perfil de captura — Inc-05). Se devuelven las reglas del PRIMER nivel que
+	resuelve; no se mezclan niveles. Solo PRECARGA (la propuesta manda después).
 
 	Devuelve dicts ``{item, quantity_mode, base_qty}`` (ADR-0038): el modo de cantidad y la cantidad base
 	viajan desde la regla para que la precarga calcule la cantidad del Item requerido (``_required_item_qty``).
@@ -360,12 +362,20 @@ def _configured_required_items(item_code: str, company: str | None) -> list:
 	group = frappe.db.get_value("Item", item_code, "item_group")
 	if not group:
 		return []
-	group_rules = [
-		_rule_dict(r)
-		for r in rules
-		if r.source_type == "Item Group" and r.source == group and r.required_item
-	]
-	return _dedup_required(group_rules)
+	# Cadena de grupos de MÁS específico a MÁS general (grupo directo → padre → … → raíz). Se reutiliza el
+	# mismo mecanismo de ancestros del perfil de captura para que una regla sobre un grupo aplique también a
+	# sus descendientes. Gana el PRIMER grupo de la cadena que tenga reglas (ancestro más cercano).
+	from erpnext_proposals.erpnext_proposals.utils.configurator import _item_group_chain_nearest_first
+
+	for grp in _item_group_chain_nearest_first(group):
+		group_rules = [
+			_rule_dict(r)
+			for r in rules
+			if r.source_type == "Item Group" and r.source == grp and r.required_item
+		]
+		if group_rules:
+			return _dedup_required(group_rules)
+	return []
 
 
 def _dedup_required(rows: list) -> list:
