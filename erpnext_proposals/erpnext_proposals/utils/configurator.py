@@ -430,6 +430,32 @@ def templates_for_item(item_code: str | None = None) -> list[str]:
 	return []
 
 
+@frappe.whitelist()
+def suggest_template_for_items(item_codes: str | list | None = None) -> str:
+	"""Plantilla ÚNICA e inequívoca para un CONJUNTO de artículos, aplicando a la plantilla el MISMO criterio
+	que ``resolve_cost_center_for_items`` aplica al centro de costos: si **todos** los artículos convergen en una
+	**única** plantilla candidata → se devuelve para auto-selección; si convergen en más de una, o algún artículo
+	no tiene plantilla asignada, o no hay consenso → ``""`` (el vendedor la elige manualmente).
+
+	Reutiliza ``templates_for_item`` (precedencia Item→Item Group→ancestro, Inc-05) por artículo y toma la
+	**intersección** de sus candidatas: una plantilla común a todos. No introduce reglas nuevas ni tablas: es el
+	agregador «único-o-manual» espejo del de centro de costos, invocado en vivo por el configurador antes de
+	guardar. Devuelve el nombre de la plantilla o cadena vacía."""
+	codes = frappe.parse_json(item_codes) if isinstance(item_codes, str) else (item_codes or [])
+	codes = [c for c in codes if c]
+	if not codes:
+		return ""
+	common: set[str] | None = None
+	for code in codes:
+		tpls = set(templates_for_item(code))
+		if not tpls:
+			return ""  # un artículo sin plantilla asignada → indeterminado → selección manual
+		common = tpls if common is None else (common & tpls)
+		if not common:
+			return ""  # sin plantilla común a todos → indeterminado → selección manual
+	return next(iter(common)) if common and len(common) == 1 else ""
+
+
 # --- Resolución del perfil de captura --------------------------------------------------------
 def resolve_capture_profile(
 	item_code: str | None = None,
