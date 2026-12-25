@@ -1,24 +1,24 @@
 {
  "app": "erpnext_proposals",
- "charts": [],
- "content": "[{\"id\":\"propHeaderMain\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Propuestas Comerciales</b></span>\",\"col\":12}},{\"id\":\"propCardOperacion\",\"type\":\"card\",\"data\":{\"card_name\":\"Operacion\",\"col\":4}},{\"id\":\"propCardConfig\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuracion de Propuestas\",\"col\":4}},{\"id\":\"propCardReportes\",\"type\":\"card\",\"data\":{\"card_name\":\"Reportes\",\"col\":4}},{\"id\":\"propCardReferencia\",\"type\":\"card\",\"data\":{\"card_name\":\"Referencia\",\"col\":4}}]",
+ "charts": [
+  {
+   "chart_name": "Proposals por Estado",
+   "label": "Propuestas por estado"
+  },
+  {
+   "chart_name": "Proposals por Mes",
+   "label": "Propuestas por mes"
+  }
+ ],
+ "content": "[{\"id\": \"propHeaderMain\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Propuestas Comerciales</b></span>\", \"col\": 12}}, {\"id\": \"nc_proposals_ytd_total\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Propuestas (total)\", \"col\": 3}}, {\"id\": \"nc_proposals_ytd_borrador\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Borrador\", \"col\": 3}}, {\"id\": \"nc_proposals_ytd_en_revision\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"En Revisi\\u00f3n\", \"col\": 3}}, {\"id\": \"nc_proposals_ytd_aprobada\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Aprobada\", \"col\": 3}}, {\"id\": \"nc_proposals_ytd_enviada_al_cliente\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Enviada al Cliente\", \"col\": 3}}, {\"id\": \"nc_proposals_ytd_ganada\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Ganada\", \"col\": 3}}, {\"id\": \"nc_proposals_ytd_rechazada\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Rechazada\", \"col\": 3}}, {\"id\": \"ch_estado\", \"type\": \"chart\", \"data\": {\"chart_name\": \"Propuestas por estado\", \"col\": 6}}, {\"id\": \"ch_mes\", \"type\": \"chart\", \"data\": {\"chart_name\": \"Propuestas por mes\", \"col\": 6}}, {\"id\": \"propCardOperacion\", \"type\": \"card\", \"data\": {\"card_name\": \"Operacion\", \"col\": 4}}, {\"id\": \"propCardConfig\", \"type\": \"card\", \"data\": {\"card_name\": \"Configuracion de Propuestas\", \"col\": 4}}, {\"id\": \"propCardReportes\", \"type\": \"card\", \"data\": {\"card_name\": \"Reportes\", \"col\": 4}}, {\"id\": \"propCardReferencia\", \"type\": \"card\", \"data\": {\"card_name\": \"Referencia\", \"col\": 4}}]",
  "custom_blocks": [],
  "docstatus": 0,
  "doctype": "Workspace",
  "for_user": "",
  "hide_custom": 0,
- "icon": "📋",
+ "icon": "\ud83d\udccb",
  "is_hidden": 0,
  "label": "ERPNext Proposals",
- "module": "ERPNext Proposals",
- "name": "ERPNext Proposals",
- "number_cards": [],
- "public": 1,
- "quick_lists": [],
- "sequence_id": 99.0,
- "shortcuts": [],
- "title": "ERPNext Proposals",
- "type": "Workspace",
  "links": [
   {
    "hidden": 0,
@@ -162,5 +162,43 @@
    "onboard": 0,
    "type": "Link"
   }
- ]
+ ],
+ "module": "ERPNext Proposals",
+ "name": "ERPNext Proposals",
+ "number_cards": [
+  {
+   "label": "Propuestas (total)",
+   "number_card_name": "Proposals YTD Total"
+  },
+  {
+   "label": "Borrador",
+   "number_card_name": "Proposals YTD Borrador"
+  },
+  {
+   "label": "En Revisi\u00f3n",
+   "number_card_name": "Proposals YTD En Revision"
+  },
+  {
+   "label": "Aprobada",
+   "number_card_name": "Proposals YTD Aprobada"
+  },
+  {
+   "label": "Enviada al Cliente",
+   "number_card_name": "Proposals YTD Enviada al Cliente"
+  },
+  {
+   "label": "Ganada",
+   "number_card_name": "Proposals YTD Ganada"
+  },
+  {
+   "label": "Rechazada",
+   "number_card_name": "Proposals YTD Rechazada"
+  }
+ ],
+ "public": 1,
+ "quick_lists": [],
+ "sequence_id": 99.0,
+ "shortcuts": [],
+ "title": "ERPNext Proposals",
+ "type": "Workspace"
 }

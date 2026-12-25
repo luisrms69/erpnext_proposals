@@ -136,7 +136,10 @@ sin reemplazar Quotation Items ni crear sistemas paralelos de precios.
 | Workflow | `fixtures/workflow.json` | "Propuesta Comercial" — 5 estados, 7 transiciones en Quotation |
 | Workflow State | `fixtures/workflow_state.json` | Borrador, En Revision, Aprobada, Rechazada, Enviada al Cliente |
 
-**Workspace, Workspace Sidebar, Desktop Icon:** module folder (no fixtures).
+**Workspace, Workspace Sidebar, Desktop Icon, Number Card, Dashboard Chart:** module folder (no fixtures).
+- Number Cards + Dashboard Charts del tablero comercial (`number_card/`, `dashboard_chart/`): standard
+  (`is_standard=1`), sincronizan en `bench migrate`. Indicadores YTD por estado con dedup de versiones
+  (`superseded_by_proposal` vacío) y empresa por defecto del site (`frappe.defaults.get_user_default`).
 - Workspace Sidebar sincroniza en `bench migrate` — su primer item `Inicio` (link_type `Workspace`) aterriza en el Workspace de tarjetas, no en el primer DocType
 - Desktop Icon se sincroniza automáticamente en `after_install` (ver `_sync_desktop_icons` en `install.py`). En sites ya instalados, aplicar con `bench --site {site} sync-desktop-icons`
 
