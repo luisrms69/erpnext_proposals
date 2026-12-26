@@ -430,15 +430,24 @@ def operative_occurrences(quotation) -> list:
 
 	# Mismo criterio de "fila ejecutable" que `_validate_scope_for_project` (include_in_proposal O interna de
 	# costo), pero SIN sus validaciones que lanzan: esta función corre también en la evaluación (Borrador).
-	# Un `source_row` con ≥1 hija ejecutable YA tiene alcance → no genera operativa.
-	rows_with_children = {
-		r.source_row
+	exec_rows = [
+		r
 		for r in (quotation.get("quotation_scope_items") or [])
 		if r.include_in_proposal or r.is_internal_cost_task
-	}
+	]
+	# Una ocurrencia vendida con ≥1 hija ejecutable propia (misma fila origen) YA tiene alcance → no genera
+	# operativa. Independencia POR OCURRENCIA (Tema 1): el alcance ligado por `source_row` solo cubre esa línea.
+	rows_with_children = {r.source_row for r in exec_rows if r.source_row}
+	# Alcance capturado POR ITEM (sin `source_row`; p. ej. bolsa de horas / servicio vía
+	# `capture.add_hours_bundle`→`_append_activities`, que liga por `item_code`, no por ocurrencia): cubre TODAS
+	# las ocurrencias de ese `item_code`. Es el MISMO fallback de `item_code` que usa `_item_parent_task` al
+	# materializar (sin él, una línea con alcance por item generaría un «Entregar» redundante — ADR-0038).
+	item_codes_with_unlinked_children = {r.item_code for r in exec_rows if not r.source_row and r.item_code}
 	out = []
 	for src in _source_rows(quotation):
-		if src["source_type"] != "sold" or src["source_row"] in rows_with_children:
+		if src["source_type"] != "sold":
+			continue
+		if src["source_row"] in rows_with_children or src["item_code"] in item_codes_with_unlinked_children:
 			continue
 		item_name, _q, _u = _origin_display(frappe._dict(src))
 		out.append(
