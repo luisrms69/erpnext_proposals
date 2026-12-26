@@ -282,12 +282,26 @@ class TestProcurement(unittest.TestCase):
 		doc = self._draft(
 			items=[(SRV, 1)],
 			scope_rows=[
-				{"item_code": SRV, "title": "Junior", "estimated_hours": 40, "include_in_proposal": 1, "auto_generated": 0},
-				{"item_code": SRV, "title": "Senior", "estimated_hours": 60, "include_in_proposal": 1, "auto_generated": 0},
+				{
+					"item_code": SRV,
+					"title": "Junior",
+					"estimated_hours": 40,
+					"include_in_proposal": 1,
+					"auto_generated": 0,
+				},
+				{
+					"item_code": SRV,
+					"title": "Senior",
+					"estimated_hours": 60,
+					"include_in_proposal": 1,
+					"auto_generated": 0,
+				},
 			],
 		)
 		# Escenario fiel: las filas quedaron SIN source_row (alcance por item_code).
-		self.assertTrue(all(not r.source_row for r in doc.quotation_scope_items), "alcance por item (sin source_row)")
+		self.assertTrue(
+			all(not r.source_row for r in doc.quotation_scope_items), "alcance por item (sin source_row)"
+		)
 		occ = operative_occurrences(doc)
 		self.assertFalse(
 			any(o["item_code"] == SRV for o in occ),
@@ -302,7 +316,13 @@ class TestProcurement(unittest.TestCase):
 			line1, line2 = doc.items[0].name, doc.items[1].name
 			doc.append(
 				"quotation_scope_items",
-				{"item_code": SRV, "source_row": line1, "title": "a", "estimated_hours": 5, "include_in_proposal": 1},
+				{
+					"item_code": SRV,
+					"source_row": line1,
+					"title": "a",
+					"estimated_hours": 5,
+					"include_in_proposal": 1,
+				},
 			)
 			doc.save(ignore_permissions=True)
 			doc.reload()
