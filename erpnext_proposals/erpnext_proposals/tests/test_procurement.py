@@ -12,6 +12,7 @@ test_identity_continuity); aquí se cubre el hueco de los componentes externos. 
 import unittest
 
 import frappe
+from frappe.tests import change_settings
 
 from erpnext_proposals.erpnext_proposals.tests.company import (
 	get_test_company,
@@ -23,7 +24,10 @@ from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
 	ensure_current_fiscal_year,
 )
-from erpnext_proposals.erpnext_proposals.utils.project import create_project_from_quotation
+from erpnext_proposals.erpnext_proposals.utils.project import (
+	create_project_from_quotation,
+	operative_occurrences,
+)
 
 SOLD = "_PRC Vendido"
 SRV = "_PRC Servicio"  # servicio vendido SIN alcance -> actividad operativa «Entregar»
@@ -240,6 +244,91 @@ class TestProcurement(unittest.TestCase):
 		self.assertTrue(scope, "el producto con alcance genera su Task de alcance")
 		# Sin duplicación: una sola «Entregar» del servicio y una sola «Aprovisionar» del externo.
 		self.assertEqual(len([t for t in entregar if SRV in t.subject]), 1, "sin «Entregar» duplicada")
+
+	def _draft(self, items, scope_rows):
+		"""Borrador con `items` = [(item_code, qty), …] y `scope_rows` = [dict de Quotation Scope Item].
+		Permite probar `operative_occurrences` con alcance capturado POR ITEM (sin source_row) o POR
+		OCURRENCIA (con source_row), sin materializar el Project."""
+		doc = frappe.get_doc(
+			{
+				"doctype": "Quotation",
+				"quotation_to": "Customer",
+				"party_name": CUST,
+				"proposal_group": "PRC-" + frappe.generate_hash(length=6),
+				"company": self.company,
+				"currency": self.base,
+				"conversion_rate": 1.0,
+				"selling_price_list": self.price_list,
+				"plc_conversion_rate": 1.0,
+				"transaction_date": frappe.utils.today(),
+				"proposal_template": TEMPLATE,
+				"proposal_cost_center": self.cc,
+				"proposal_title": "PRC " + frappe.generate_hash(length=4),
+				"items": [
+					{"item_code": c, "item_name": c, "qty": q, "rate": 500, "uom": self.uom} for c, q in items
+				],
+			}
+		)
+		doc.insert(ignore_permissions=True, ignore_mandatory=True)
+		self.__class__._docs.append(("Quotation", doc.name))
+		for r in scope_rows:
+			doc.append("quotation_scope_items", r)
+		doc.save(ignore_permissions=True)
+		return doc.reload()
+
+	def test_alcance_por_item_sin_source_row_no_genera_entregar(self):
+		"""Bolsa/servicio con alcance capturado POR ITEM (filas sin `source_row`, como `add_hours_bundle`):
+		la línea vendida NO debe generar «Entregar» redundante (ADR-0038). Regresión del defecto PROJ-0107."""
+		doc = self._draft(
+			items=[(SRV, 1)],
+			scope_rows=[
+				{
+					"item_code": SRV,
+					"title": "Junior",
+					"estimated_hours": 40,
+					"include_in_proposal": 1,
+					"auto_generated": 0,
+				},
+				{
+					"item_code": SRV,
+					"title": "Senior",
+					"estimated_hours": 60,
+					"include_in_proposal": 1,
+					"auto_generated": 0,
+				},
+			],
+		)
+		# Escenario fiel: las filas quedaron SIN source_row (alcance por item_code).
+		self.assertTrue(
+			all(not r.source_row for r in doc.quotation_scope_items), "alcance por item (sin source_row)"
+		)
+		occ = operative_occurrences(doc)
+		self.assertFalse(
+			any(o["item_code"] == SRV for o in occ),
+			"un ítem vendido con alcance por item NO debe generar «Entregar»",
+		)
+
+	def test_item_repetido_scope_por_ocurrencia_preserva_independencia(self):
+		"""Dos ocurrencias del MISMO ítem vendido; alcance ligado POR OCURRENCIA (source_row) solo a la 1ª:
+		la 1ª NO genera «Entregar», la 2ª SÍ (independencia por ocurrencia, Tema 1)."""
+		with change_settings("Selling Settings", {"allow_multiple_items": 1}):
+			doc = self._draft(items=[(SRV, 1), (SRV, 1)], scope_rows=[])
+			line1, line2 = doc.items[0].name, doc.items[1].name
+			doc.append(
+				"quotation_scope_items",
+				{
+					"item_code": SRV,
+					"source_row": line1,
+					"title": "a",
+					"estimated_hours": 5,
+					"include_in_proposal": 1,
+				},
+			)
+			doc.save(ignore_permissions=True)
+			doc.reload()
+		rows = {o["source_row"] for o in operative_occurrences(doc) if o["item_code"] == SRV}
+		self.assertNotIn(line1, rows, "la ocurrencia CON alcance propio no genera «Entregar»")
+		self.assertIn(line2, rows, "la ocurrencia SIN alcance propio sí genera «Entregar»")
 
 
 if __name__ == "__main__":

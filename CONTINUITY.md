@@ -1,12 +1,43 @@
 # CONTINUITY.md — erpnext_proposals
 
-**Fecha:** 2026-12-24
-**Rama activa:** `fix/autofill-template-cost-center` (base `upstream/version-16` = v0.47.0 → objetivo **v0.48.0**, MINOR)
-**Tarea actual:** Incidencia 02 (autofill único-o-manual de Proposal Template y Cost Center desde el configurador) + presentación de Proposal Settings, herencia de Items requeridos por ancestro y agrupación de tareas operativas del Project.
+**Fecha:** 2026-12-25
+**Rama activa:** `feat/workspace-dashboard` (base `upstream/version-16` = v0.48.0 → objetivo **v0.49.0**, MINOR)
+**Tarea actual:** tablero comercial nativo en el Workspace de Proposals (Number Cards + Dashboard Charts) + corrección del «Entregar» redundante en bolsas de horas (alcance capturado por item).
 
 ---
 
-## PR actual — v0.48.0 (`fix/autofill-template-cost-center`)
+## PR actual — v0.49.0 (`feat/workspace-dashboard`)
+
+Commits:
+- `a564c5b` — **feat(workspace):** tablero comercial nativo (7 Number Cards: total + 6 estados; 2 Dashboard
+  Charts: por estado [Group By] y por mes [Count time-series]). 100% nativo (sin HTML/JS, sin DocTypes/endpoints,
+  sin fixtures): metadata standard de módulo sincronizada por `bench migrate`. Indicadores YTD auto
+  (`frappe.datetime.year_start()`..`get_today()`), empresa por defecto del site
+  (`frappe.defaults.get_user_default("Company")`), solo propuestas vigentes sin duplicidad
+  (`superseded_by_proposal` vacío + `proposal_group!=""` + `docstatus<2`). Docs: CLAUDE.md +
+  `docs/tecnico/despliegue-produccion.md`.
+- `d98f1af` — **fix(project):** `operative_occurrences` evita «Entregar» redundante cuando el alcance se captura
+  POR ITEM (filas sin `source_row`, p. ej. bolsa de horas vía `add_hours_bundle`); reusa el fallback de
+  `item_code` del materializador y preserva la independencia por ocurrencia (Tema 1). Forward-only (no
+  re-materializa proyectos existentes). + 2 tests de regresión.
+- bump `0.48.0 → 0.49.0` + CONTINUITY (este commit).
+
+**Validación dev:** `bench migrate` limpio en el site; tablero verificado contra datos reales (site de pruebas, YTD):
+Total 89 = Borrador 47 + Ganada 32 + Rechazada 7 (dedup) + En Revisión 3. Tests por impacto del fix de bolsa:
+test_procurement (7, incl. 2 nuevos), date_hierarchy (8), operative_assignee (5), auto_project (20),
+procurement_continuity (9), economic_calendar (135), scope_fallbacks (10), apply_addendum (18),
+versioned_project_on_won (4) → TODOS OK. ruff + mkdocs --strict OK.
+
+**Pendientes documentados (inventario privado):** pack privado **v2.6.0** (bolsa: Vigencia=plazo contractual,
+campos editoriales en BOLSAHR-001, «(2:1)» corregido) aplicado a dev y pendiente de despliegue a staging/prod;
+seguimiento de horas de bolsa (saldo consolidado) y display de vigencia = PMO; responsables de bolsa = config.
+acti_customs se coordina en su propia sesión.
+
+> El contexto previo (v0.48.0 y anteriores) se conserva abajo como historial.
+
+---
+
+## PR previo — v0.48.0 (`fix/autofill-template-cost-center`)
 
 Commits:
 - `cc359fb` — autofill único-o-manual de Proposal Template y Cost Center en el configurador (reconciliador

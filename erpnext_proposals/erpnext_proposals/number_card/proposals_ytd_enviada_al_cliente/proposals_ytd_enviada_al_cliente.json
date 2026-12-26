@@ -1,0 +1,21 @@
+{
+ "creation": "2026-12-25 12:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Number Card",
+ "document_type": "Quotation",
+ "dynamic_filters_json": "[[\"Quotation\", \"transaction_date\", \">=\", \"frappe.datetime.year_start()\"], [\"Quotation\", \"transaction_date\", \"<=\", \"frappe.datetime.get_today()\"], [\"Quotation\", \"company\", \"=\", \"frappe.defaults.get_user_default(\\\"Company\\\")\"]]",
+ "filters_json": "[[\"Quotation\", \"docstatus\", \"<\", 2], [\"Quotation\", \"proposal_group\", \"!=\", \"\"], [\"Quotation\", \"superseded_by_proposal\", \"=\", \"\"], [\"Quotation\", \"workflow_state\", \"=\", \"Enviada al Cliente\"]]",
+ "function": "Count",
+ "idx": 0,
+ "is_public": 1,
+ "is_standard": 1,
+ "label": "Enviada al Cliente",
+ "modified": "2026-12-25 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ERPNext Proposals",
+ "name": "Proposals YTD Enviada al Cliente",
+ "owner": "Administrator",
+ "show_percentage_stats": 0,
+ "stats_time_interval": "Daily",
+ "type": "Document Type"
+}

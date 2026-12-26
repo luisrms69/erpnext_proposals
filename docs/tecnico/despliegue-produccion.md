@@ -68,6 +68,7 @@ bench --site <site> migrate
 - Roles `Proposals Manager`, `Proposals User`
 - Workflow "Propuesta Comercial" + Workflow States
 - Workspace Sidebar (incluye el item **Inicio** que aterriza en el Workspace de tarjetas)
+- Workspace «ERPNext Proposals» + **Number Cards** y **Dashboard Charts** del tablero comercial (módulo; indicadores YTD por estado, con dedup de versiones y empresa por defecto)
 - **Print Formats** del módulo (ver paso 5)
 
 > `migrate` **escribe en la base de datos** del site. Es el paso obligatorio del flujo Frappe
