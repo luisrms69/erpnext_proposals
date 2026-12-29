@@ -52,6 +52,7 @@ fixtures = [
 					"Quotation Item",
 					"Sales Order Item",
 					"Material Request Item",
+					"Purchase Order Item",
 					"File",
 					"Print Format",
 					"Subscription",
@@ -231,7 +232,7 @@ app_include_js = ["/assets/erpnext_proposals/js/proposal_print_format.js"]
 doctype_js = {
 	"Quotation": ["public/js/quotation.js", "public/js/quotation_configurator.js"],
 	"Sales Order": ["public/js/sales_order.js", "public/js/sop_configurator.js"],
-	"Purchase Order": "public/js/sop_configurator.js",
+	"Purchase Order": ["public/js/sop_configurator.js"],
 	"Item": "public/js/item.js",
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
@@ -353,6 +354,12 @@ doc_events = {
 		"validate": "erpnext_proposals.erpnext_proposals.utils.sales_order.on_sales_order_validate",
 		"on_submit": "erpnext_proposals.erpnext_proposals.utils.sales_order.on_sales_order_submit",
 	},
+	# ADR-0040: en la MR creada por el NATIVO Orden de Venta → Material Request, estampa
+	# `proposal_required_item` desde el espejo sold_mirror (sales_order_item → quotation_item), para que la
+	# trazabilidad / precarga económica / Auto Repeat fluyan igual que por el complemento. Sin campo nuevo.
+	"Material Request": {
+		"before_validate": "erpnext_proposals.erpnext_proposals.utils.purchasing.backfill_proposal_required_item",
+	},
 	# Nomenclatura definitiva: genera el `item_code` (prefijo del Item Group + consecutivo nativo) al guardar
 	# un producto creado SIN código desde el configurador de insumos externos. Solo actúa con item_code vacío
 	# (no toca NCE ni productos existentes). Ver utils/configurator.item_before_insert_autoname.
@@ -363,6 +370,11 @@ doc_events = {
 	# desde el renglón de Orden de Venta de origen a los campos nativos del renglón de Orden de Compra
 	# (fill-if-empty). Ver utils/purchase_order.py.
 	"Purchase Order": {
+		# ADR-0040: estampa `proposal_required_item` en la OC desde el espejo sold_mirror (vía
+		# `sales_order_item → quotation_item`), para preservar la trazabilidad a la propuesta en la OC NATIVA
+		# (OV→OC) y que SOBREVIVA a la regeneración por Auto Repeat (`no_copy=0`). NO impone costo: el precio lo
+		# fija el comprador/proveedor por el flujo nativo (ver retiro de `preload_authorized_conditions`).
+		"before_validate": "erpnext_proposals.erpnext_proposals.utils.purchasing.backfill_proposal_required_item",
 		"validate": "erpnext_proposals.erpnext_proposals.utils.purchase_order.map_identity_from_sales_order",
 	},
 	# Candado de Print Formats históricos: una vez que un formato quedó guardado en
@@ -389,6 +401,11 @@ doc_events = {
 	# Conserva el cost_center nativo (no lo sobrescribe). Ver utils/subscription.py.
 	"Sales Invoice": {
 		"validate": "erpnext_proposals.erpnext_proposals.utils.subscription.propagate_project_from_subscription",
+		# ADR-0040 (Alternativa B): en una SI regenerada por Auto Repeat NATIVO, repone sales_order/so_detail
+		# (que ERPNext vacía por no_copy=1) desde la factura base, SOLO en facturas recurrentes contractuales de
+		# Proposals (renglón de OV con Quotation Item recurring). Preserva per_billed y trazabilidad; no toca
+		# código nativo ni validaciones. Ver utils/sales_recurring.restore_proposal_so_links_on_recurring.
+		"on_recurring": "erpnext_proposals.erpnext_proposals.utils.sales_recurring.restore_proposal_so_links_on_recurring",
 	},
 	# Trazabilidad recurrente (ADR-0029): valida la coherencia entre los dos vínculos propios de Subscription
 	# (proposal_project ↔ proposal_quotation) cuando ambos están presentes; admite adendas; conserva la
@@ -429,6 +446,8 @@ doc_events = {
 scheduler_events = {
 	"daily": [
 		"erpnext_proposals.erpnext_proposals.utils.cost_matrix.rebuild_cost_matrix",
+		# ADR-0040 (Alternativa B): la recurrencia de ventas la lleva el Auto Repeat NATIVO de ERPNext (su
+		# propio scheduler genera los periodos vencidos). Proposals NO tiene generador propio ni job diario.
 	],
 }
 

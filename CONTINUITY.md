@@ -1,12 +1,36 @@
 # CONTINUITY.md — erpnext_proposals
 
-**Fecha:** 2026-12-25
-**Rama activa:** `feat/workspace-dashboard` (base `upstream/version-16` = v0.48.0 → objetivo **v0.49.0**, MINOR)
-**Tarea actual:** tablero comercial nativo en el Workspace de Proposals (Number Cards + Dashboard Charts) + corrección del «Entregar» redundante en bolsas de horas (alcance capturado por item).
+**Fecha:** 2026-12-28
+**Rama activa:** `feat/ssot-proposal-traceability` (base `upstream/version-16` = v0.49.0 → objetivo **v0.50.0**, MINOR)
+**Tarea actual:** ADR-0040 — aprovisionamiento y facturación recurrente por **Auto Repeat nativo** (único mecanismo de recurrencia en compras y ventas).
 
 ---
 
-## PR actual — v0.49.0 (`feat/workspace-dashboard`)
+## PR actual — v0.50.0 (`feat/ssot-proposal-traceability`)
+
+Commits:
+- `1e5ea64` — **feat(recurrencia): ADR-0040** — aprovisionamiento y facturación recurrente por Auto Repeat
+  nativo. Compras por OV→OC nativo (+MR opcional de insumos no vendidos; sin imponer costo; trazabilidad por
+  `Purchase Order Item.proposal_required_item`). Ventas: factura inicial por frecuencia
+  (`prepare_initial_recurring_invoices`, reutiliza el botón «Generar facturas recurrentes»; importe/moneda del
+  documento sobre ocurrencias del motor) + hook `on_recurring` que conserva `sales_order`/`so_detail` (→
+  `per_billed`) + último periodo absorbe el remanente (reconciliación exacta, multimoneda correcto). Addenda
+  con OV propia. Retirado el generador propio (único mecanismo = Auto Repeat nativo) y el botón «Compromisos de
+  compra». Único Custom Field nuevo: `Purchase Order Item.proposal_required_item` (prefijo `proposal_`).
+- bump `0.49.0 → 0.50.0` + CONTINUITY (este commit).
+
+**Validación:** suite completa **1087 OK**; ruff + prettier + `mkdocs build --strict` OK. Verificación
+funcional en vivo (proposals-acti.dev): Auto Repeat nativo + hook conservan enlaces y `per_billed`; multimoneda
+USD (2,400/12 = 200 USD/mes, moneda del documento); remanente exacto. Despliegue estándar (`migrate`/`build`),
+sin Custom Fields nuevos adicionales ni patches.
+
+**Pendientes:** merge/tag/release por autorización; Bloque 4 (conciliación CFDI en `facturacion_mexico`).
+
+> El contexto previo (v0.49.0 y anteriores) se conserva abajo como historial.
+
+---
+
+## PR previo — v0.49.0 (`feat/workspace-dashboard`, PR #101 mergeado)
 
 Commits:
 - `a564c5b` — **feat(workspace):** tablero comercial nativo (7 Number Cards: total + 6 estados; 2 Dashboard

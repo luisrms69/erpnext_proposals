@@ -2,7 +2,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, add_months, cint, getdate
+from frappe.utils import add_days, add_months, cint, flt, getdate
 
 from erpnext_proposals.erpnext_proposals.utils.permissions import assert_can_manage_proposals
 from erpnext_proposals.erpnext_proposals.utils.phase import phase_sequence
@@ -225,14 +225,18 @@ def auto_create_project_on_won(quotation_name: str) -> None:
 			title="erpnext_proposals: handoff — fallo al crear/formalizar Sales Order",
 			message=f"Quotation={quotation_name}\n{frappe.get_traceback()}",
 		)
-	# 3) Correo — SIEMPRE, independiente de los pasos anteriores; nunca contiene información de fallos.
+	# 3) Correo — independiente de los pasos anteriores; nunca contiene información de fallos. Se omite para
+	# addendas (no crean Project ni envían correo de ganada: el orquestador puede correr por una addenda con
+	# ingreso solo para generar su OV — ADR-0040 — sin alterar el flujo de notificación de la propuesta raíz).
 	try:
+		from erpnext_proposals.erpnext_proposals.utils.addendum import is_addendum_group
 		from erpnext_proposals.erpnext_proposals.utils.workflow_validations import (
 			_maybe_enqueue_won_notification,
 		)
 
 		doc = frappe.get_doc("Quotation", quotation_name)
-		_maybe_enqueue_won_notification(doc)
+		if not is_addendum_group(doc.get("proposal_group")):
+			_maybe_enqueue_won_notification(doc)
 	except Exception:
 		frappe.log_error(
 			title="erpnext_proposals: handoff — fallo al encolar correo ganada",
@@ -268,6 +272,16 @@ def _create_project_on_won(quotation_name: str) -> None:
 	)
 
 
+def _has_additional_revenue(quotation) -> bool:
+	"""¿La propuesta/addenda aporta INGRESO real? (algún renglón vendido con importe > 0). Es la base de la
+	decisión de generar OV para una addenda (ADR-0040): solo las addendas con **ingreso adicional** generan su
+	propia OV; las de solo costo o solo cronograma no."""
+	return any(
+		flt(it.get("net_amount") or it.get("amount") or (flt(it.get("rate")) * flt(it.get("qty")))) > 0
+		for it in (quotation.get("items") or [])
+	)
+
+
 def _existing_sales_order_for(quotation_name: str) -> str | None:
 	"""Nombre de una Sales Order (borrador o formalizada, NO cancelada) ya ligada a la Quotation por el mapeo
 	nativo (`Sales Order Item.prevdoc_docname`). Base del guard de idempotencia: cubre OV creadas por este
@@ -284,13 +298,21 @@ def _maybe_create_sales_order_on_won(quotation_name: str) -> None:
 	(`_sync_project_from_quotation`) al insertar; la asignación es **silenciosa** (se mutea `msgprint` — los
 	errores reales se elevan por excepción, no se mutean). Enlaza Project↔SO aunque la OV quede en borrador.
 	Formalización opcional e independiente: si falla, la OV se conserva en borrador."""
-	from erpnext_proposals.erpnext_proposals.utils.addendum import is_addendum_group
+	from erpnext_proposals.erpnext_proposals.utils.addendum import (
+		is_addendum_group,
+		resolve_root_group,
+		resolve_root_project,
+	)
 	from erpnext_proposals.erpnext_proposals.utils.sales_order import _link_project_to_sales_order
 
 	quotation = frappe.get_doc("Quotation", quotation_name)
 	if quotation.docstatus != 1 or quotation.get("workflow_state") != "Ganada":
 		return
-	if is_addendum_group(quotation.get("proposal_group")):
+	# Una addenda genera su PROPIA OV SOLO si aporta INGRESO ADICIONAL real; las de solo costo/cronograma no.
+	# Respeta las MISMAS Proposal Settings (auto crear/formalizar) que la raíz y se liga al PROYECTO RAÍZ
+	# (resuelto por el grupo raíz, NO por PMO). No crea otro Project (ese paso ya excluye addendas).
+	is_addendum = is_addendum_group(quotation.get("proposal_group"))
+	if is_addendum and not _has_additional_revenue(quotation):
 		return
 	company = quotation.get("company")
 	if not company:
@@ -313,6 +335,14 @@ def _maybe_create_sales_order_on_won(quotation_name: str) -> None:
 	frappe.flags.mute_messages = True  # asignación silenciosa de project/cost_center en operación normal
 	try:
 		so = make_sales_order(quotation_name)
+		# Addenda con ingreso: su OV se liga al PROYECTO RAÍZ (resuelto por el grupo raíz, no por PMO). Se fija
+		# ANTES del insert: el hook `_sync_project_from_quotation` respeta un project explícito (`if not project`).
+		# Si el root no es resoluble (estado transitorio), la OV se crea igual y se vincula al aplicar la addenda.
+		if is_addendum:
+			try:
+				so.project = resolve_root_project(resolve_root_group(quotation.proposal_group))
+			except Exception:
+				pass
 		# Centro de costo de la propuesta: AUTORITATIVO en la OV creada automáticamente. Se fija en cabecera y
 		# renglones aquí (en la creación), porque el mapeo nativo / el validate de ERPNext pre-asignan a los
 		# renglones el centro de costo por defecto de la Company (que puede diferir del de la propuesta). El hook

@@ -1370,3 +1370,91 @@ frappe.ui.form.on("Quotation", {
 		return new Promise(() => {});
 	},
 });
+
+// ADR-0040 Bloque 2 — Aprovisionamiento: accesos del comprador desde la propuesta GANADA. Reutilizan
+// documentos nativos (abre la Material Request NATIVA para revisar/formalizar) + una vista de plan. Sin
+// pantallas ni asistentes propios. Handler adicional (Frappe fusiona los handlers del mismo doctype).
+frappe.ui.form.on("Quotation", {
+	refresh(frm) {
+		if (
+			frm.doc.docstatus !== 1 ||
+			frm.doc.workflow_state !== "Ganada" ||
+			!frm.doc.proposal_project
+		) {
+			return;
+		}
+		frm.add_custom_button(
+			__("Plan de compras"),
+			() => {
+				frappe
+					.call({
+						method: "erpnext_proposals.erpnext_proposals.utils.purchasing.plan_procurement",
+						args: { quotation: frm.doc.name },
+					})
+					.then((r) => erpnext_proposals_show_plan(r.message));
+			},
+			__("Aprovisionamiento")
+		);
+		frm.add_custom_button(
+			__("Requerimiento de compra"),
+			() => {
+				frappe
+					.call({
+						method: "erpnext_proposals.erpnext_proposals.utils.purchasing.make_material_request",
+						args: { quotation: frm.doc.name },
+					})
+					.then((r) => {
+						if (!r.message) return;
+						// Abre la Material Request NATIVA (sin guardar) para que el comprador la revise y formalice.
+						const doclist = frappe.model.sync(r.message);
+						frappe.set_route("Form", "Material Request", doclist[0].name);
+					});
+			},
+			__("Aprovisionamiento")
+		);
+	},
+});
+
+function erpnext_proposals_show_plan(plan) {
+	if (!plan || !(plan.groups || []).length) {
+		frappe.msgprint(__("La propuesta no tiene componentes externos por aprovisionar."));
+		return;
+	}
+	const fmt = (v) => format_currency(v);
+	const rows = plan.groups
+		.map((g) => {
+			const items = (g.rows || [])
+				.map(
+					(r) =>
+						`${frappe.utils.escape_html(r.item)} ×${r.qty}${
+							r.already_requested ? " ✓" : ""
+						}`
+				)
+				.join("<br>");
+			const rec = g.recurring
+				? `${g.frequency || __("recurrente")} · ${g.commitment_months} ${__("meses")}`
+				: __("única");
+			return (
+				`<tr><td>${frappe.utils.escape_html(g.supplier || __("(sin proveedor)"))}</td>` +
+				`<td>${g.currency || ""}</td><td>${rec}</td><td>${items}</td>` +
+				`<td class="text-right">${fmt(g.committed_cost)}</td></tr>`
+			);
+		})
+		.join("");
+	frappe.msgprint({
+		title: __("Plan de compras (agrupado por condiciones)"),
+		indicator: "blue",
+		message:
+			`<table class="table table-bordered"><thead><tr><th>${__("Proveedor")}</th><th>${__(
+				"Moneda"
+			)}</th>` +
+			`<th>${__("Recurrencia")}</th><th>${__("Componentes")}</th>` +
+			`<th class="text-right">${__(
+				"Comprometido"
+			)}</th></tr></thead><tbody>${rows}</tbody></table>` +
+			`<p class="text-muted">${__("Total comprometido")}: ${fmt(plan.total_committed)}. ` +
+			`${__(
+				"Genere el requerimiento de compra para crear la Material Request nativa."
+			)}</p>`,
+	});
+}
