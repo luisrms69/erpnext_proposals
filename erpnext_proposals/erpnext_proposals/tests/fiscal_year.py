@@ -52,10 +52,42 @@ def ensure_current_fiscal_year():
 	return fy.name
 
 
-def cleanup_fiscal_year(created_name):
-	"""Elimina el Fiscal Year solo si la prueba lo creó (`created_name` no es None)."""
-	if created_name and frappe.db.exists("Fiscal Year", created_name):
-		try:
-			frappe.delete_doc("Fiscal Year", created_name, force=True, ignore_permissions=True)
-		except Exception:
-			pass
+def _ensure_fiscal_year_for_year(year: int):
+	"""Garantiza el Fiscal Year del año calendario `year`. Devuelve su `name` si ESTA llamada lo creó, o
+	`None` si ya existía."""
+	start, end = f"{year}-01-01", f"{year}-12-31"
+	if frappe.db.exists("Fiscal Year", {"year_start_date": start, "year_end_date": end}):
+		return None
+	fy = frappe.get_doc(
+		{"doctype": "Fiscal Year", "year": str(year), "year_start_date": start, "year_end_date": end}
+	).insert(ignore_permissions=True, ignore_if_duplicate=True)
+	return fy.name
+
+
+def ensure_fiscal_years_around(years_before: int = 1, years_after: int = 1) -> list:
+	"""Garantiza los Fiscal Year del rango [año_actual - `years_before` .. año_actual + `years_after`].
+
+	Necesario para pruebas que generan documentos con fechas FUTURAS (p. ej. periodos de Auto Repeat que
+	caen en el año siguiente): en un site fresco solo existe el FY del año actual y un posting en el año
+	siguiente fallaría con `FiscalYearError`. Devuelve la lista de `name` que ESTA llamada creó (para
+	`cleanup_fiscal_year`); un año ya existente no se incluye ni se toca.
+	"""
+	base = frappe.utils.getdate().year
+	created = []
+	for year in range(base - years_before, base + years_after + 1):
+		name = _ensure_fiscal_year_for_year(year)
+		if name:
+			created.append(name)
+	return created
+
+
+def cleanup_fiscal_year(created):
+	"""Elimina el/los Fiscal Year que la prueba creó. Acepta un `name` (str), una lista de names, o `None`.
+	Solo elimina lo que la prueba creó (nunca un FY preexistente)."""
+	names = [created] if isinstance(created, str) else (created or [])
+	for name in names:
+		if name and frappe.db.exists("Fiscal Year", name):
+			try:
+				frappe.delete_doc("Fiscal Year", name, force=True, ignore_permissions=True)
+			except Exception:
+				pass

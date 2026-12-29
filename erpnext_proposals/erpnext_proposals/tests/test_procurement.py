@@ -22,7 +22,7 @@ from erpnext_proposals.erpnext_proposals.tests.company import (
 )
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
-	ensure_current_fiscal_year,
+	ensure_fiscal_years_around,
 )
 from erpnext_proposals.erpnext_proposals.utils.project import (
 	create_project_from_quotation,
@@ -63,7 +63,7 @@ class TestProcurement(unittest.TestCase):
 		cls.company = get_test_company()
 		if not cls.company:
 			raise unittest.SkipTest("No Company on test site.")
-		cls._fy = ensure_current_fiscal_year()
+		cls._fy = ensure_fiscal_years_around(years_after=1)
 		cls.price_list = get_test_price_list()
 		cls.cc = get_test_cost_center(cls.company)
 		cls.uom = get_test_uom()
