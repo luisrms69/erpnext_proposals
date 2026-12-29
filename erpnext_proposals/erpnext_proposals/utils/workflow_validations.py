@@ -83,11 +83,18 @@ def _ensure_project_on_won(doc) -> None:
 	encola **post-commit** (idempotente), por lo que un fallo posterior no deja estado inconsistente: la
 	transición ya quedó validada.
 
-	Exclusión ESTRUCTURAL de addendas: una addenda nunca crea Project (su alcance se aplica al Project raíz por
-	`apply_addendum_to_project`, no por esta vía)."""
+	Addendas: una addenda NUNCA crea Project (su alcance se aplica al Project raíz por
+	`apply_addendum_to_project`, no por esta vía). Pero una addenda con **ingreso adicional** real DEBE generar
+	su propia OV al ganar (ADR-0040), sin depender de PMO: se encola el MISMO handoff post-commit (el paso de
+	Project se auto-excluye para addendas; solo corre el paso de OV). Las addendas de solo costo/cronograma no
+	encolan nada."""
 	from erpnext_proposals.erpnext_proposals.utils.addendum import is_addendum_group
+	from erpnext_proposals.erpnext_proposals.utils.project import _has_additional_revenue
 
 	if is_addendum_group(doc.get("proposal_group")):
+		# Sin prerrequisitos de Project (la addenda no lo crea); solo se encola si hay ingreso adicional real.
+		if doc.get("company") and _has_additional_revenue(doc):
+			_enqueue_won_handoff(doc)
 		return
 	if not doc.get("company"):
 		return
@@ -102,8 +109,14 @@ def _ensure_project_on_won(doc) -> None:
 
 	_validate_scope_for_project(doc)
 	_resolve_project_type(doc)
-	# Creación INCONDICIONAL del Project (post-commit, idempotente; no revierte la transición ya validada).
-	# El job corre como el usuario que dispara la transición (`frappe.enqueue` captura `frappe.session.user`).
+	_enqueue_won_handoff(doc)
+
+
+def _enqueue_won_handoff(doc) -> None:
+	"""Encola (post-commit, idempotente) el handoff `auto_create_project_on_won`. El job corre como el usuario
+	que dispara la transición (`frappe.enqueue` captura `frappe.session.user`) y no revierte la transición ya
+	validada. Para una propuesta raíz crea Project + OV + correo; para una addenda con ingreso, solo su OV
+	(los pasos de Project y correo se auto-excluyen para addendas)."""
 	frappe.enqueue(
 		"erpnext_proposals.erpnext_proposals.utils.project.auto_create_project_on_won",
 		quotation_name=doc.name,

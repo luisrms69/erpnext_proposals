@@ -325,22 +325,39 @@ class TestAddendumContract(unittest.TestCase):
 		)
 		self.assertEqual(frappe.db.count("Project"), n_before)
 
-	def test_enqueue_gate_skips_addendum(self):
-		"""`_ensure_project_on_won` no encola para una addenda (exclusión estructural al encolar)."""
+	def test_enqueue_gate_addendum_revenue_only(self):
+		"""`_ensure_project_on_won`: una addenda encola el handoff SOLO si aporta INGRESO ADICIONAL real
+		(para generar su propia OV al ganar, ADR-0040, sin depender de PMO). Una addenda sin ingreso (solo
+		costo/cronograma) NO encola. En ningún caso crea Project: el paso de Project del handoff excluye
+		addendas (verificado en test_auto_project_job_skips_addendum)."""
 		_grp, _root, _proj = self._root_project()
-		add = self._quotation(f"{_grp}-ADD-01", addendum=True)
 		calls = []
 		orig = frappe.enqueue
 
 		def _spy(*a, **k):
 			calls.append((a, k))
 
+		# (a) Addenda CON ingreso adicional (ítem vendido con importe) → encola el handoff (para su OV).
+		add_rev = self._quotation(f"{_grp}-ADD-01", addendum=True)  # with_scope=True → ítem rate 1000
 		frappe.enqueue = _spy
 		try:
-			wfv_mod._ensure_project_on_won(add)
+			wfv_mod._ensure_project_on_won(add_rev)
 		finally:
 			frappe.enqueue = orig
-		self.assertEqual(calls, [], "no debe encolar auto-creación de Project para una addenda")
+		self.assertEqual(len(calls), 1, "una addenda con ingreso adicional encola el handoff (para su OV)")
+		self.assertEqual(calls[0][1].get("quotation_name"), add_rev.name, "encola el handoff de ESA addenda")
+
+		# (b) Addenda SIN ingreso adicional (sin ítems vendidos) → NO encola nada.
+		fake_cost_only = frappe._dict(
+			proposal_group=f"{_grp}-ADD-02", company=self.company, name="ADX-ADD-02", items=[]
+		)
+		calls = []
+		frappe.enqueue = _spy
+		try:
+			wfv_mod._ensure_project_on_won(fake_cost_only)
+		finally:
+			frappe.enqueue = orig
+		self.assertEqual(calls, [], "una addenda sin ingreso adicional no encola el handoff")
 
 	def test_create_project_button_blocked_for_addendum(self):
 		_grp, _root, _proj = self._root_project()

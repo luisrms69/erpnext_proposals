@@ -702,6 +702,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		ext_source,
 		economic_state="",
 		distribute=False,
+		source_row=None,
 	):
 		grp = group_label(behavior)
 		step = _step_months(interval, count)
@@ -815,6 +816,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			"item_code": item_code,
 			"label": label,
 			"origin": origin,  # "sold" (Quotation Item) | "required" (Proposal Required Item)
+			"source_row": source_row,  # fila de origen (Proposal Required Item) para trazabilidad de compra
 			"qty": flt(qty),
 			"unit_price": unit_price,
 			"behavior": behavior,
@@ -905,6 +907,10 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 				"proposal_economic_behavior",
 				"proposal_distribute_over_term",
 			),
+			# Trazabilidad de compra (ADR-0040): el `source_row` de la línea VENDIDA es su Quotation Item, para
+			# que el Plan de compras resuelva el costo comprometido de un espejo `sold_mirror` (cuyo
+			# `source_item_row` apunta aquí), ya que su costo vive en esta línea vendida, no en una línea required.
+			source_row=row.name,
 		)
 
 	for row in doc.get("required_items") or []:
@@ -947,6 +953,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			_effective_distribute(
 				row, row.item, is_frozen, company, "economic_behavior", "distribute_over_term"
 			),
+			source_row=row.name,
 		)
 
 	# Costo laboral por periodo + trazabilidad: usa el reparto YA calculado por _scope_effort (fuente única).
