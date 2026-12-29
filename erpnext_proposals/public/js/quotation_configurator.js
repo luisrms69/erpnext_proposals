@@ -773,6 +773,7 @@ CFG._add_product_line = async function (frm, item_code, d) {
 		if (rate) await frappe.model.set_value(row.doctype, row.name, "rate", rate);
 		frm.refresh_field("items");
 		CFG._autofill_cost_center(frm);
+		await CFG._suggest_template(frm); // esperar el set_value de la plantilla antes de continuar (evita la carrera)
 		return true;
 	} catch (e) {
 		// Recuperación: si el evento nativo falló, retira la fila parcial para no dejar la cotización
@@ -801,26 +802,30 @@ CFG._add_product_line = async function (frm, item_code, d) {
 // Reutiliza el resolutor existente (no añade reglas ni tablas) y recomputa sobre el conjunto COMPLETO de
 // artículos, por lo que es independiente del orden de incorporación. La red de seguridad del servidor
 // (`before_validate`) mantiene el mismo fill-if-empty para el centro de costos.
+// Devuelve SIEMPRE una Promesa que se resuelve cuando la reconciliación —incluido el `set_value`— terminó,
+// para que los llamadores que incorporan artículos puedan ESPERARLA antes de guardar (evita la carrera en la
+// que el `set_value` tardío se pierde al guardar/recargar). No cambia la lógica único-o-manual ni la
+// precedencia; solo hace esperable el efecto.
 CFG._reconcile_header_field = function (frm, field, autoKey, resolver) {
-	if (frm.doc.docstatus !== 0) return;
+	if (frm.doc.docstatus !== 0) return Promise.resolve();
 	const current = frm.doc[field];
 	const isManual = current && frm[autoKey] !== current; // valor presente que la automatización no fijó
-	if (isManual) return; // respeta selección manual
+	if (isManual) return Promise.resolve(); // respeta selección manual
 	const item_codes = (frm.doc.items || []).map((r) => r.item_code).filter(Boolean);
 	const revoke = () => {
-		if (frm[autoKey] && frm.doc[field] === frm[autoKey]) frm.set_value(field, "");
+		const shouldClear = frm[autoKey] && frm.doc[field] === frm[autoKey];
 		frm[autoKey] = null;
+		return shouldClear ? frm.set_value(field, "") : Promise.resolve();
 	};
 	if (!item_codes.length) return revoke(); // sin artículos: retira una sugerencia automática previa
-	resolver(item_codes).then((value) => {
+	return resolver(item_codes).then((value) => {
 		// re-evaluar manual por si el usuario editó durante el await
 		if (frm.doc[field] && frm[autoKey] !== frm.doc[field]) return;
 		if (value) {
-			if (frm.doc[field] !== value) frm.set_value(field, value);
 			frm[autoKey] = value;
-		} else {
-			revoke(); // ya no hay valor único inequívoco → retirar sugerencia automática
+			return frm.doc[field] !== value ? frm.set_value(field, value) : undefined;
 		}
+		return revoke(); // ya no hay valor único inequívoco → retirar sugerencia automática
 	});
 };
 
@@ -842,7 +847,7 @@ CFG._autofill_cost_center = function (frm) {
 // argumento (item_code) se conserva por compatibilidad con los llamadores (p. ej. el evento nativo del
 // renglón y el Cotizador Microsoft) pero ya no se usa: el reconciliador opera sobre todos los artículos.
 CFG._suggest_template = function (frm, _item_code) {
-	CFG._reconcile_header_field(frm, "proposal_template", "__ep_tpl_auto", (item_codes) =>
+	return CFG._reconcile_header_field(frm, "proposal_template", "__ep_tpl_auto", (item_codes) =>
 		frappe
 			.call({
 				method: TPL + ".suggest_template_for_items",
@@ -1174,6 +1179,7 @@ CFG.capture_service = function (frm, item_code, item_name) {
 			CFG._add_activities(frm, item_code, activities);
 			CFG._add_externals(frm, externals);
 			CFG._autofill_cost_center(frm);
+			await CFG._suggest_template(frm); // esperar el set_value de la plantilla antes de continuar (evita la carrera)
 		} catch (e) {
 			frappe.msgprint({
 				title: __("No se pudo agregar el servicio"),
@@ -1844,6 +1850,7 @@ CFG.capture_hours = function (frm, item_code, item_name) {
 			CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea (no pisa el plazo general)
 			CFG._add_activities(frm, item_code, profiles);
 			CFG._autofill_cost_center(frm);
+			await CFG._suggest_template(frm); // esperar el set_value de la plantilla antes de continuar (evita la carrera)
 		} catch (e) {
 			frappe.msgprint({
 				title: __("No se pudo agregar la bolsa de horas"),
