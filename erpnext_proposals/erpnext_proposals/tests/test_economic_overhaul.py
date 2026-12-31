@@ -198,8 +198,13 @@ class TestEconomicOverhaul(unittest.TestCase):
 				],
 			}
 		)
+		# ADR-0041: el plazo general es DERIVADO/read-only; `term=X` se traslada al compromiso por defecto de
+		# la Company (`default_commitment_months`), que la materialización aplica a cada línea; de ahí el motor
+		# deriva el plazo general (= max de compromisos). Preserva la economía por componente.
 		if term is not None:
-			doc.proposal_contract_term_months = term
+			_sname = frappe.db.get_value("Proposal Settings", {"company": doc.company}, "name")
+			if _sname:
+				frappe.db.set_value("Proposal Settings", _sname, "default_commitment_months", term)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		self.__class__._quotations.append(doc.name)
 		return frappe.get_doc("Quotation", doc.name)
@@ -343,33 +348,40 @@ class TestEconomicOverhaul(unittest.TestCase):
 		doc = self._draft([IT_BARE, IT_BARE2])
 		self.assertEqual(doc.proposal_contract_term_months, 12, "plazo inicial = max compromiso de líneas")
 
-	def test_term_manual_not_overwritten(self):
-		# Alt 4: el plazo es una decisión comercial. Un plazo provisto a mano NO se siembra ni se
-		# sobrescribe (ni al crear —no está vacío— ni en guardados posteriores).
+	def test_term_derived_from_component_not_manual(self):
+		# ADR-0041 (supersede Alt 4): el plazo general es DERIVADO/read-only. Un valor «manual» se IGNORA; el
+		# plazo resulta del compromiso contractual EFECTIVO del componente (regla recurrente = 6). Un guardado
+		# posterior lo recalcula de forma IDEMPOTENTE (no crece ni se arrastra un valor histórico).
 		self._set_econ(
 			self.company,
 			rules=[("Item", IT_BARE, "recurring", "Month", 1, 6)],
 			default_behavior="one_time",
 		)
-		doc = self._draft([IT_BARE], term=24)
+		doc = self._draft([IT_BARE], term=24)  # intento de plazo a mano → ignorado
 		doc.reload()
-		self.assertEqual(doc.proposal_contract_term_months, 24, "plazo manual respetado al crear")
+		self.assertEqual(doc.proposal_contract_term_months, 6, "plazo = compromiso derivado, no el manual")
 		doc.save(ignore_permissions=True)  # guardado posterior
 		doc.reload()
-		self.assertEqual(doc.proposal_contract_term_months, 24, "un guardado posterior NO lo sobrescribe")
+		self.assertEqual(
+			doc.proposal_contract_term_months, 6, "idempotente: re-guardar no cambia el derivado"
+		)
 
-	def test_term_below_commitment_warns_not_blocks(self):
-		# Alt 4: plazo < compromiso de línea → aviso NO bloqueante (no se auto-ajusta; el motor factura el
-		# compromiso completo por el horizonte).
+	def test_derived_term_always_covers_commitment_no_incoherence(self):
+		# ADR-0041 (supersede Alt 4): el plazo general DERIVADO es el MÁXIMO de los compromisos, de modo que la
+		# incoherencia «plazo < compromiso» NO puede ocurrir en Borrador. Con un compromiso de 24, el plazo
+		# deriva a 24 (ignora cualquier intento de 12) y NO se emite el aviso `contract_term_below_commitment`
+		# (que queda solo como defensa de documentos formalizados/legacy). La formalización NO se bloquea.
 		self._set_econ(
 			self.company,
 			rules=[("Item", IT_BARE, "recurring", "Month", 1, 24)],
 			default_behavior="one_time",
 		)
-		doc = self._draft([IT_BARE], term=12)  # plazo comercial 12 < compromiso 24
+		doc = self._draft([IT_BARE], term=12)  # intento de plazo 12 → ignorado; deriva a 24
+		doc.reload()
+		self.assertEqual(doc.proposal_contract_term_months, 24, "plazo derivado = mayor compromiso")
 		ev = get_economic_evaluation(doc.name)
-		self.assertIn("contract_term_below_commitment", {w["code"] for w in ev.get("warnings", [])})
-		# No bloquea la formalización (coherencia por línea OK).
+		self.assertNotIn("contract_term_below_commitment", {w["code"] for w in ev.get("warnings", [])})
+		# No bloquea la formalización (coherencia por línea OK) — control de validación conservado.
 		assert_economic_snapshot_complete(frappe.get_doc("Quotation", doc.name))
 
 	# ── versionado: preserva lo negociado, no re-deriva ──
@@ -476,8 +488,13 @@ class TestEconomicOverhaul(unittest.TestCase):
 				],
 			}
 		)
+		# ADR-0041: el plazo general es DERIVADO/read-only; `term=X` se traslada al compromiso por defecto de
+		# la Company (`default_commitment_months`), que la materialización aplica a cada línea; de ahí el motor
+		# deriva el plazo general (= max de compromisos). Preserva la economía por componente.
 		if term is not None:
-			doc.proposal_contract_term_months = term
+			_sname = frappe.db.get_value("Proposal Settings", {"company": doc.company}, "name")
+			if _sname:
+				frappe.db.set_value("Proposal Settings", _sname, "default_commitment_months", term)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		self.__class__._quotations.append(doc.name)
 		return frappe.get_doc("Quotation", doc.name)

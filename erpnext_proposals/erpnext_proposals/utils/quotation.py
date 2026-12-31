@@ -70,6 +70,34 @@ def on_quotation_before_insert(doc, method=None):
 		)
 
 
+def _reconcile_component_parent_links(doc, method=None):
+	"""Reconcilia los enlaces de componentes al renglón vendido usando el MAPA NATIVO de Frappe
+	`localname → name`. En el flujo real de guardado (`frappe/desk/form/save.py: set_local_name`), cada fila
+	NUEVA (`__islocal`) conserva su nombre de cliente en `localname` y recibe el `name` DEFINITIVO antes de
+	`validate`. El configurador estampa `source_row`/`source_item_row` con ese nombre de cliente; aquí, en
+	nuestra validación existente, se traduce al `name` definitivo del Quotation Item padre.
+
+	Sin identificador/campo propio, sin inferencia por orden ni por item_code: coincidencia EXACTA de
+	`localname`. Inequívoco con item_code repetido (cada renglón tiene su propio `localname`). Enlaces ya
+	definitivos (sin `localname`, p. ej. edición sobre renglón guardado) se respetan; filas sin `localname`
+	coincidente (insumo independiente, línea sin componentes) quedan intactas."""
+	if doc.docstatus != 0:
+		return
+	name_by_local = {}
+	for it in doc.get("items") or []:
+		ln = it.get("localname")
+		if ln and it.name and ln != it.name:
+			name_by_local[ln] = it.name
+	if not name_by_local:
+		return
+	for s in doc.get("quotation_scope_items") or []:
+		if s.get("source_row") in name_by_local:
+			s.source_row = name_by_local[s.source_row]
+	for r in doc.get("required_items") or []:
+		if r.get("source_item_row") in name_by_local:
+			r.source_item_row = name_by_local[r.source_item_row]
+
+
 def on_quotation_validate(doc, method=None):
 	# Assign proposal_version = 1 when not set and not a new version created by create_new_proposal_version.
 	# Uses validate (not before_insert) because validate is confirmed to run in web context.
@@ -81,13 +109,18 @@ def on_quotation_validate(doc, method=None):
 	# TODO guardado en Borrador (antes de los early-return), para capturar reordenes aunque no se regenere
 	# el alcance.
 	_sync_proposal_section_sequence(doc)
-	# Plazo contractual = DECISIÓN COMERCIAL (Alt 4): se SIEMBRA como valor inicial una sola vez (al crear,
-	# si está vacío) DESPUÉS de materializar las condiciones — ver `_seed_contract_term` más abajo. Un
-	# guardado posterior NUNCA lo sobrescribe; el usuario lo modifica libremente. No hay flag de override.
+	# Plazo contractual = CONSECUENCIA DERIVADA de los compromisos (ADR-0041, supersede Alt 4): se RECALCULA
+	# en cada guardado en Borrador = mayor compromiso contractual EFECTIVO de los componentes, y el campo es
+	# read-only (el usuario ya no lo captura). DESPUÉS de materializar las condiciones — ver
+	# `_derive_contract_term` más abajo. En documentos formalizados NO se toca (preserva lo materializado).
 	# Fase 2B: precargar plazo/tasa de financiamiento al ACTIVAR el financiamiento (transición 0→1).
 	_default_financing(doc)
 	# Banderas de alcance: una fila no puede ser vendible E interna a la vez.
 	_validate_internal_cost_flags(doc)
+	# Trazabilidad de componentes (patrón nativo Packed Item / make_packing_list): fija en `validate` los
+	# enlaces source_row/source_item_row al `name` DEFINITIVO del Quotation Item padre, reutilizando los
+	# campos existentes (sin identificador propio). Ver _reconcile_component_parent_links.
+	_reconcile_component_parent_links(doc)
 	# Punto 13 (backstop de servidor): en cada BOLSA DE HORAS, las horas asignadas a perfiles profesionales
 	# no pueden superar las horas comercializadas. Corre ANTES de los early-returns de generación de alcance
 	# para aplicar en cualquier guardado/edición. Complementa (no reemplaza) la validación del configurador.
@@ -160,9 +193,9 @@ def on_quotation_validate(doc, method=None):
 	# ni consulta masters; cambios posteriores NO se propagan (reaplicar es explícito vía resync). Excepción
 	# ADR-0039: una fila cuya CATEGORÍA cambió en este guardado SÍ se re-materializa (ver _materialize_costing_rates).
 	_materialize_economics(doc)
-	# Alt 4: SEMBRAR el plazo contractual como VALOR INICIAL (solo al crear y si está vacío), ya con los
-	# compromisos materializados. Nunca sobrescribe un plazo existente ni uno provisto por la preventa.
-	_seed_contract_term(doc)
+	# ADR-0041: DERIVAR el plazo contractual = mayor compromiso efectivo de los componentes, ya con los
+	# compromisos materializados. Se recalcula en cada guardado en Borrador (read-only para el usuario).
+	_derive_contract_term(doc)
 	# Título comercial de la propuesta: VALOR INICIAL (solo si está vacío), sugerido desde la clasificación
 	# existente (Item Group de los vendidos, con respaldo en el Proposal Template). Nunca sobrescribe un
 	# título capturado/editado por el usuario. Respaldo server-side del prellenado del formulario (cubre API).
@@ -520,27 +553,84 @@ def _seed_proposal_title(doc) -> None:
 		doc.proposal_title = title
 
 
-def _seed_contract_term(doc) -> None:
-	"""Siembra `proposal_contract_term_months` como VALOR INICIAL (Alt 4: el plazo es una DECISIÓN COMERCIAL,
-	no una consecuencia matemática de los compromisos). Solo **al crear** y si está **vacío**; corre DESPUÉS
-	de materializar las condiciones para ver los compromisos frescos. Valor inicial = **máximo compromiso**
-	por línea (items + required_items); si no hay compromisos, el **default de la Company**. Un guardado
-	posterior NUNCA lo sobrescribe, y un plazo provisto explícitamente por la preventa al crear se respeta
-	(no está vacío → no se siembra). El motor usa horizonte = max(term, max_commitment, ...), de modo que un
-	plazo menor que un compromiso NUNCA trunca el cálculo; la incoherencia se informa con un aviso no
-	bloqueante en la evaluación económica (no se modifica el plazo automáticamente)."""
-	if not doc.is_new() or doc.get("proposal_contract_term_months"):
+def _line_contract_commitment(
+	row, item_code, company, behavior_field, commitment_field, distribute_field
+) -> int:
+	"""Compromiso contractual EFECTIVO de una línea para DERIVAR el plazo general (ver `_derive_contract_term`),
+	con definición **NO circular** (no consulta el plazo general derivado). Primero se decide si la línea
+	NECESITA horizonte; sólo entonces se resuelve su valor:
+	  0) **Gate de entrega única (criterio 3):** sólo aportan horizonte los `recurring`, `infrastructure`
+	     (CAPEX, su duración = amortización) y `one_time` **DISTRIBUIDO** (servicio/bolsa que reparte su
+	     importe). Un `one_time` NO distribuido (producto de entrega única) devuelve **0 aunque tenga un
+	     compromiso materializado** desde defaults — NO adquiere duración artificial.
+	  1) valor EXPLÍCITO de la línea (`proposal_commitment_months`/`commitment_months`) si > 0; si no,
+	  2a) término de SKU/regla/`default_commitment_months` (`_commitment_for_item`, p. ej. P1Y→12); si 0,
+	  2b) **plazo por defecto de la Company** (`default_contract_term_months`) como horizonte del contrato
+	      (servicio recurrente de plazo uniforme sin compromiso por línea).
+	La renovación del SKU y la periodicidad de facturación NO entran aquí (son otras duraciones)."""
+	if not item_code:
+		return 0
+	behavior = row.get(behavior_field) or _economic_behavior_for_item(item_code, company)[0]
+	needs_horizon = behavior in ("recurring", "infrastructure") or (
+		behavior == "one_time" and bool(row.get(distribute_field))
+	)
+	if not needs_horizon:
+		return 0
+	explicit = cint(row.get(commitment_field))
+	if explicit > 0:
+		return explicit
+	sku = cint(_commitment_for_item(item_code, company) or 0)
+	if sku > 0:
+		return sku
+	settings = _proposal_settings(company)
+	return cint(settings.get("default_contract_term_months")) if settings else 0
+
+
+def _derive_contract_term(doc) -> None:
+	"""Deriva `proposal_contract_term_months` = MAYOR compromiso contractual EFECTIVO de los componentes
+	(ADR-0041, supersede Alt 4: el plazo deja de ser decisión comercial editable y pasa a ser una
+	consecuencia read-only de los compromisos). Se RECALCULA en CADA guardado en Borrador (docstatus=0);
+	en documentos formalizados (docstatus!=0) NO se toca (preserva lo materializado). Definición **no
+	circular**: NO usa el propio plazo general como insumo (ver `_line_contract_commitment`). Contribuyen
+	los Quotation Items y los Proposal Required Items que NO sean `sold_mirror` ni paquetes internos
+	(`auto_generated`, p. ej. PMO): su costo/plazo ya vive en la línea vendida o es interno y NO debe
+	determinar el plazo contractual. Si no hay ningún compromiso, el plazo queda en **0** (sin fallback a
+	`default_contract_term_months` → una propuesta de entrega única no adquiere duración artificial). El
+	horizonte económico sigue siendo `max(term, max_commitment, labor, 1)`, de modo que el plazo nunca lo
+	trunca. Al agregar/editar/eliminar componentes (incl. reducir el de mayor plazo) el valor se recalcula
+	de cero → siempre refleja el mayor compromiso vigente."""
+	if doc.docstatus != 0:
 		return
+	company = doc.get("company")
 	term = 0
 	for row in doc.get("items") or []:
-		term = max(term, cint(row.get("proposal_commitment_months")))
+		term = max(
+			term,
+			_line_contract_commitment(
+				row,
+				row.item_code,
+				company,
+				"proposal_economic_behavior",
+				"proposal_commitment_months",
+				"proposal_distribute_over_term",
+			),
+		)
 	for row in doc.get("required_items") or []:
-		term = max(term, cint(row.get("commitment_months")))
-	if not term:
-		settings = _proposal_settings(doc.get("company"))
-		term = cint(settings.get("default_contract_term_months")) if settings else 0
-	if term:
-		doc.proposal_contract_term_months = term
+		# PMO interno y sold_mirror (ambos `auto_generated`) NO determinan el plazo contractual (precaución 3).
+		if row.get("requirement_kind") == "sold_mirror" or row.get("auto_generated"):
+			continue
+		term = max(
+			term,
+			_line_contract_commitment(
+				row,
+				row.get("item"),
+				company,
+				"economic_behavior",
+				"commitment_months",
+				"distribute_over_term",
+			),
+		)
+	doc.proposal_contract_term_months = cint(term)
 
 
 def _default_financing(doc) -> None:

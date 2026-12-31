@@ -294,7 +294,9 @@ class TestVersioningInheritFields(unittest.TestCase):
 				"valid_till": vt,
 				"terms": "Condiciones comerciales acordadas.",
 				"order_type": "Sales",
-				"proposal_contract_term_months": 7,
+				# ADR-0041: `proposal_contract_term_months` ya NO es un input comercial heredable, sino un valor
+				# DERIVADO/read-only (max de compromisos de los componentes). Abajo se verifica que V2 lo recalcula
+				# CONSISTENTE con V1, no que se herede un valor manual.
 				"proposal_financing_enabled": 1,
 				"proposal_financed_amount": 1234.0,
 				"proposal_financing_annual_cost_rate": 12.5,
@@ -311,7 +313,12 @@ class TestVersioningInheritFields(unittest.TestCase):
 		self.assertEqual(str(v2.valid_till), str(vt), "valid_till vigente heredado LITERAL")
 		self.assertEqual(v2.terms, "Condiciones comerciales acordadas.")
 		self.assertEqual(v2.order_type, "Sales")
-		self.assertEqual(v2.proposal_contract_term_months, 7)
+		# ADR-0041: plazo DERIVADO (no heredado) → V2 lo recalcula consistente con V1 desde los mismos componentes.
+		self.assertEqual(
+			v2.proposal_contract_term_months,
+			v1.proposal_contract_term_months,
+			"plazo derivado consistente entre versiones",
+		)
 		self.assertEqual(v2.proposal_financing_enabled, 1)
 		self.assertEqual(flt(v2.proposal_financed_amount), 1234.0)
 		self.assertEqual(flt(v2.proposal_financing_annual_cost_rate), 12.5)

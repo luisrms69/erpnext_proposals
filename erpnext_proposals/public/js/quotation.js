@@ -452,6 +452,10 @@ frappe.ui.form.on("Quotation", {
 		// Pestaña "Vista previa": render inicial desde las filas materializadas.
 		render_proposal_preview(frm);
 
+		// ADR-0041: el plazo contractual es DERIVADO (mayor compromiso efectivo de los componentes) y lo
+		// calcula el servidor en cada guardado en Borrador → read-only en la GUI (el usuario no lo captura).
+		frm.set_df_property("proposal_contract_term_months", "read_only", 1);
+
 		// proposal_version and proposal_group are server-assigned — lock UI editing
 		frm.set_df_property("proposal_version", "read_only", 1);
 		if (frm.doc.proposal_version >= 1) {

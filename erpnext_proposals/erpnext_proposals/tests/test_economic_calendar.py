@@ -537,6 +537,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		default_interval=None,
 		default_count=None,
 		default_commitment=None,
+		default_distribute=None,
 		skip_validate=False,
 	):
 		name = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
@@ -562,6 +563,7 @@ class TestEconomicCalendar(unittest.TestCase):
 		s.default_billing_interval = default_interval or ""
 		s.default_billing_interval_count = int(default_count or 0)
 		s.default_commitment_months = int(default_commitment or 0)
+		s.default_distribute_over_term = int(default_distribute or 0)
 		s.flags.ignore_permissions = True
 		if skip_validate:
 			# Inyección deliberada de un estado que la validación de coherencia (capa de configuración)
@@ -593,8 +595,15 @@ class TestEconomicCalendar(unittest.TestCase):
 				],
 			}
 		)
+		# ADR-0041: plazo general DERIVADO/read-only → el horizonte se captura en el COMPONENTE. `term=X` se
+		# traslada al compromiso contractual POR DEFECTO de la Company (`default_commitment_months`), que la
+		# materialización aplica a cada línea vía `_commitment_for_item`; de ahí el motor deriva el plazo general
+		# (= max de compromisos). Preserva la economía: recurrente X ocurrencias, CAPEX amortiza sobre su propio
+		# compromiso, one_time distribuido reparte en X; un producto de entrega única NO adquiere plazo (gate A1).
 		if term is not None:
-			doc.proposal_contract_term_months = term
+			_sname = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
+			if _sname:
+				frappe.db.set_value("Proposal Settings", _sname, "default_commitment_months", term)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		if scope_rows:
 			doc = frappe.get_doc("Quotation", doc.name)
@@ -636,8 +645,15 @@ class TestEconomicCalendar(unittest.TestCase):
 				"required_items": [{"item": it, "qty": 1, "uom": _uom_for(it)} for it in (required or [])],
 			}
 		)
+		# ADR-0041: plazo general DERIVADO/read-only → el horizonte se captura en el COMPONENTE. `term=X` se
+		# traslada al compromiso contractual POR DEFECTO de la Company (`default_commitment_months`), que la
+		# materialización aplica a cada línea vía `_commitment_for_item`; de ahí el motor deriva el plazo general
+		# (= max de compromisos). Preserva la economía: recurrente X ocurrencias, CAPEX amortiza sobre su propio
+		# compromiso, one_time distribuido reparte en X; un producto de entrega única NO adquiere plazo (gate A1).
 		if term is not None:
-			doc.proposal_contract_term_months = term
+			_sname = frappe.db.get_value("Proposal Settings", {"company": company}, "name")
+			if _sname:
+				frappe.db.set_value("Proposal Settings", _sname, "default_commitment_months", term)
 		doc.insert(ignore_permissions=True, ignore_mandatory=True)
 		if scope_rows:
 			doc = frappe.get_doc("Quotation", doc.name)
@@ -758,15 +774,21 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertEqual(cal["totals"]["revenue"], 4000.0)
 
 	# ── plazo contractual ────────────────────────────────────────────────
-	def test_13_contract_term_default_from_settings(self):
+	def test_13_one_time_product_has_no_contract_term(self):
+		# ADR-0041 (supersede Alt 4): el plazo general es DERIVADO de los compromisos de los componentes. Un
+		# PRODUCTO de entrega única (one_time no distribuido, sin compromiso) NO adquiere plazo artificial,
+		# aunque la Company tenga un default_contract_term_months → plazo derivado = 0.
 		self._set_econ(self.company_a, term=24)
 		q = self._make_quotation(self.company_a, sold=[IT_ONE])
-		self.assertEqual(frappe.db.get_value("Quotation", q.name, "proposal_contract_term_months"), 24)
+		self.assertEqual(frappe.db.get_value("Quotation", q.name, "proposal_contract_term_months"), 0)
 
-	def test_14_contract_term_manual_override(self):
+	def test_14_manual_term_is_ignored_product_has_no_duration(self):
+		# ADR-0041 (supersede Alt 4): el plazo general es DERIVADO/read-only; ya no hay override manual. Un
+		# producto one_time NO adquiere plazo aunque se intente inducir uno vía default de compromiso (gate de
+		# entrega única). El plazo derivado = 0 (no se arrastra un compromiso materializado de un producto).
 		self._set_econ(self.company_a, term=24)
 		q = self._make_quotation(self.company_a, sold=[IT_ONE], term=6)
-		self.assertEqual(frappe.db.get_value("Quotation", q.name, "proposal_contract_term_months"), 6)
+		self.assertEqual(frappe.db.get_value("Quotation", q.name, "proposal_contract_term_months"), 0)
 
 	def test_15_no_default_term_leaves_empty(self):
 		q = self._make_quotation(self.company_b, sold=[IT_ONE])  # Company B sin settings
@@ -1487,11 +1509,15 @@ class TestEconomicCalendar(unittest.TestCase):
 		self.assertEqual(comp["source"], "buying_item_price")
 
 	def test_30_labor_beyond_term_warns(self):
-		# Scope con offset 400 días (Mes 13) y plazo 12 → warning explícito, sin pérdida de costo.
+		# ADR-0041: un servicio con plazo contractual es one_time DISTRIBUIDO (forma real del configurador);
+		# su compromiso (12) fija el plazo general derivado. Un hito a Mes 13 EXCEDE ese plazo → warning
+		# explícito, sin pérdida de costo. (El plazo ya no se captura a nivel documento.)
+		self._set_econ(
+			self.company_a, default_behavior="one_time", default_commitment=12, default_distribute=1
+		)
 		q = self._make_quotation(
 			self.company_a,
 			sold=[IT_LAB],
-			term=12,
 			scope_rows=[
 				{
 					"scope_item": SC_MASTER,
