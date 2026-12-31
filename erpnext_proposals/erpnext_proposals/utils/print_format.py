@@ -14,6 +14,16 @@ from frappe import _
 
 DEFAULT_COMMERCIAL_PRINT_FORMAT = "Propuesta Comercial"
 
+
+def is_proposal_draft_pdf() -> bool:
+	"""Contexto de GENERACIÓN del PDF (no el estado del documento): ``True`` SOLO durante una descarga manual
+	de BORRADOR (los endpoints ``download_*_draft_pdf`` lo marcan con ``frappe.flags.proposal_draft_pdf``). La
+	generación OFICIAL (freeze en ``on_submit``) y la impresión normal NO lo marcan. Permite que el Print
+	Format identifique el documento por el CONTEXTO de generación, no solo por ``docstatus``/``ev.is_frozen``.
+	Expuesto a Jinja (``hooks.jinja.methods``)."""
+	return bool(frappe.flags.get("proposal_draft_pdf"))
+
+
 # Criterio ÚNICO de elegibilidad de un Print Format para propuestas. Si mañana se agrega otra regla,
 # se cambia AQUÍ y lo heredan por igual: la query del campo Link, la validación de servidor y el
 # `status` que consume el warning del cliente. NO duplicar el criterio en otro sitio.
@@ -361,7 +371,12 @@ def download_commercial_draft_pdf(quotation: str) -> None:
 	doc.check_permission("read")
 
 	print_format = resolve_commercial_print_format(doc)
-	pdf_bytes = render_proposal_pdf(doc, print_format)
+	# Contexto de BORRADOR: esta descarga manual SIEMPRE se identifica como borrador, sea cual sea el estado.
+	frappe.flags.proposal_draft_pdf = True
+	try:
+		pdf_bytes = render_proposal_pdf(doc, print_format)
+	finally:
+		frappe.flags.proposal_draft_pdf = False
 
 	frappe.local.response.filename = f"BORRADOR - Propuesta Comercial - {doc.name}.pdf"
 	frappe.local.response.filecontent = pdf_bytes
@@ -390,7 +405,11 @@ def download_sow_draft_pdf(quotation: str) -> None:
 	print_format = resolve_sow_print_format(doc)
 	if not print_format:
 		frappe.throw(_("La plantilla de esta propuesta no tiene configurado un Print Format de SOW."))
-	pdf_bytes = render_proposal_pdf(doc, print_format)
+	frappe.flags.proposal_draft_pdf = True
+	try:
+		pdf_bytes = render_proposal_pdf(doc, print_format)
+	finally:
+		frappe.flags.proposal_draft_pdf = False
 
 	frappe.local.response.filename = f"BORRADOR - SOW - {doc.name}.pdf"
 	frappe.local.response.filecontent = pdf_bytes
@@ -406,7 +425,11 @@ def download_rentabilidad_draft_pdf(quotation: str) -> None:
 	doc = frappe.get_doc("Quotation", quotation)
 	doc.check_permission("read")
 
-	pdf_bytes = render_proposal_pdf(doc, "Rentabilidad Estimada")
+	frappe.flags.proposal_draft_pdf = True
+	try:
+		pdf_bytes = render_proposal_pdf(doc, "Rentabilidad Estimada")
+	finally:
+		frappe.flags.proposal_draft_pdf = False
 
 	frappe.local.response.filename = f"BORRADOR - Rentabilidad Estimada - {doc.name}.pdf"
 	frappe.local.response.filecontent = pdf_bytes

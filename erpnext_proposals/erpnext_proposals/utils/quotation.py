@@ -307,6 +307,17 @@ def on_quotation_before_submit(doc, method=None):
 	assert_economic_snapshot_complete(doc)
 
 
+def on_quotation_on_submit(doc, method=None):
+	"""Genera los PDF oficiales de la propuesta DESPUÉS de que Frappe persista ``docstatus=1`` (la
+	formalización Borrador→En Revisión es el único submit 0→1). Antes se generaban en ``validate``, cuando
+	el re-fetch de la evaluación económica aún leía ``docstatus=0`` de la BD y marcaba el documento OFICIAL
+	como «Borrador». En ``on_submit`` el estado congelado ya está comprometido (``is_frozen=True`` → snapshot
+	congelado), de modo que el PDF oficial se renderiza como documento FORMALIZADO. No bloqueante (ver
+	``attach_proposal_pdfs``). Se limita a la formalización (``workflow_state == 'En Revision'``)."""
+	if doc.get("workflow_state") == "En Revision":
+		attach_proposal_pdfs(doc)
+
+
 def _dependency_codes_map(scope_item_names: list) -> dict:
 	"""Devuelve {scope_item_name: json_de_codigos_predecesores} para congelar en la Quotation.
 

@@ -21,6 +21,7 @@ jinja = {
 		"erpnext_proposals.erpnext_proposals.utils.economic_calendar.get_economic_evaluation",
 		"erpnext_proposals.erpnext_proposals.utils.economic_calendar.get_economic_evaluation_presented",
 		"erpnext_proposals.erpnext_proposals.utils.economic_calendar.get_duration_sensitivity",
+		"erpnext_proposals.erpnext_proposals.utils.print_format.is_proposal_draft_pdf",
 		"erpnext_proposals.erpnext_proposals.utils.printing.render_section_content",
 		"erpnext_proposals.erpnext_proposals.utils.printing.keep_headings_with_next",
 		"erpnext_proposals.erpnext_proposals.utils.printing.parse_json",
@@ -345,6 +346,7 @@ doc_events = {
 			"erpnext_proposals.erpnext_proposals.utils.quotation_contact.autocorrect_missing_contact",
 		],
 		"before_submit": "erpnext_proposals.erpnext_proposals.utils.quotation.on_quotation_before_submit",
+		"on_submit": "erpnext_proposals.erpnext_proposals.utils.quotation.on_quotation_on_submit",
 		"before_update_after_submit": [
 			"erpnext_proposals.erpnext_proposals.utils.workflow_validations.on_quotation_validate_workflow",
 			"erpnext_proposals.erpnext_proposals.utils.quotation.on_quotation_before_update_after_submit",

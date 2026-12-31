@@ -44,18 +44,17 @@ def _on_workflow_transition(doc, old_state: str, new_state: str):
 	if new_state == "Rechazada" and not (doc.get("proposal_revision_reason") or "").strip():
 		frappe.throw(_("El motivo de rechazo es obligatorio para rechazar la propuesta."))
 
-	# Borrador → En Revision: validate, warn, FREEZE proposal and attach PDFs
+	# Borrador → En Revision: validate + warn. Los PDF oficiales NO se generan aquí.
 	# Note: Rechazada → Borrador is impossible at doc level since Rechazada has
 	# doc_status=1. Frappe blocks all transitions from submitted to draft natively.
 	if old_state == "Borrador" and new_state == "En Revision":
 		_validate_blocking(doc)
 		_warn_non_blocking(doc)
-		from erpnext_proposals.erpnext_proposals.utils.quotation import attach_proposal_pdfs
-
-		# El flujo nuevo materializa narrativa/economía/Print Format en Draft (inmutables por docstatus al
-		# pasar a En Revisión); no hay freeze que ejecutar aquí. El gate de completitud vive en
+		# Los PDF oficiales se generan en `on_quotation_on_submit` (hook `on_submit`), DESPUÉS de que Frappe
+		# persista docstatus=1, para renderizarlos desde el estado CONGELADO ya comprometido (is_frozen=True →
+		# snapshot congelado) y NO desde el estado en vuelo del `validate` (que leía docstatus=0 por re-fetch y
+		# marcaba el documento oficial como «Borrador»). El gate de completitud vive en
 		# on_quotation_before_submit (assert_economic_snapshot_complete).
-		attach_proposal_pdfs(doc)  # non-blocking, warns if PDF fails
 		return
 
 	# En Revision → Aprobada or Rechazada: fill reviewer traceability
