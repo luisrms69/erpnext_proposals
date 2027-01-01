@@ -168,8 +168,12 @@ function poll_proposal_project_link(frm) {
 		frm.__pp_inflight = false;
 	};
 	frm.__pp_poll = setInterval(() => {
-		// Abandono de la cotización o vínculo ya poblado → detener SIN aviso.
-		if (!cur_frm || cur_frm.doc.name !== name || cur_frm.doc.proposal_project) {
+		// Abandono de la cotización o vínculo ya poblado → detener SIN aviso. Se detecta por la ruta activa
+		// (sin la global de formulario deprecada); si ya no estamos en el formulario de ESTA cotización, parar.
+		const route = frappe.get_route();
+		const on_this_form =
+			route && route[0] === "Form" && route[1] === "Quotation" && route[2] === name;
+		if (!on_this_form || frm.doc.proposal_project) {
 			stop();
 			return;
 		}
@@ -196,7 +200,10 @@ function poll_proposal_project_link(frm) {
 				if (!link) return;
 				stop();
 				// Reutiliza la recarga existente SOLO una vez; el refresh redibuja «Ver Proyecto».
-				if (cur_frm && cur_frm.doc.name === name && !cur_frm.doc.proposal_project) {
+				const route = frappe.get_route();
+				const on_this_form =
+					route && route[0] === "Form" && route[1] === "Quotation" && route[2] === name;
+				if (on_this_form && !frm.doc.proposal_project) {
 					frm.reload_doc();
 				}
 			})
