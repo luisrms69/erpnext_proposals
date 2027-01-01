@@ -1399,23 +1399,10 @@ frappe.ui.form.on("Quotation", {
 			},
 			__("Aprovisionamiento")
 		);
-		frm.add_custom_button(
-			__("Requerimiento de compra"),
-			() => {
-				frappe
-					.call({
-						method: "erpnext_proposals.erpnext_proposals.utils.purchasing.make_material_request",
-						args: { quotation: frm.doc.name },
-					})
-					.then((r) => {
-						if (!r.message) return;
-						// Abre la Material Request NATIVA (sin guardar) para que el comprador la revise y formalice.
-						const doclist = frappe.model.sync(r.message);
-						frappe.set_route("Form", "Material Request", doclist[0].name);
-					});
-			},
-			__("Aprovisionamiento")
-		);
+		// ADR-0040 (corrección 2026-12): Material Request RETIRADO del flujo operativo. El aprovisionamiento
+		// (productos vendidos comprables + insumos externos) se genera como Orden de Compra NATIVA desde el
+		// menú «Aprovisionamiento» de la ORDEN DE VENTA (ver sales_order.js). `make_material_request` se
+		// conserva como mecanismo histórico (no se cablea ningún botón).
 	},
 });
 
