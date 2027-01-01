@@ -1,12 +1,32 @@
 # CONTINUITY.md — erpnext_proposals
 
-**Fecha:** 2026-12-28
-**Rama activa:** `feat/ssot-proposal-traceability` (base `upstream/version-16` = v0.49.0 → objetivo **v0.50.0**, MINOR)
-**Tarea actual:** ADR-0040 — aprovisionamiento y facturación recurrente por **Auto Repeat nativo** (único mecanismo de recurrencia en compras y ventas).
+**Fecha:** 2027-01-01
+**Rama activa:** `feat/configurator-edit-row` (base `upstream/version-16` = v0.50.0 → objetivo **v0.51.0**, MINOR)
+**Tarea actual:** entrega del configurador comercial único + economía (ADR-0041), identidad de documentos oficial/borrador, aprovisionamiento nativo OV→OC (ADR-0040) y actualización automática del menú Crear→Ver Proyecto (182.35).
 
 ---
 
-## PR actual — v0.50.0 (`feat/ssot-proposal-traceability`)
+## PR actual — v0.51.0 (`feat/configurator-edit-row`)
+
+Commits:
+- `354c170` — **fix(configurador):** espera la asignación de Proposal Template (carrera asíncrona).
+- `b33e6e1` — **feat(configurador+economía):** configurador comercial único + trazabilidad nativa + atribución APU + **plazo general derivado (ADR-0041)**.
+- `a360c71` — **fix(documentos):** identifica el PDF oficial vs borrador por contexto de generación (no solo por estado); jinja `is_proposal_draft_pdf` + `on_quotation_on_submit`.
+- `314498f` — **feat(aprovisionamiento):** OC **nativa** desde la OV (OV→OC **sin Material Request**) + precarga nativa de campos + **trazabilidad nativa OV↔OC** por `Purchase Order Item.sales_order` (Conexiones nativas en ambos sentidos; `sales_order_item` solo en sold_mirror; externos sin asociación falsa ni efecto en `ordered_qty`). Retiro operativo de MR.
+- `ec035e2` — **fix(quotation):** el menú «Propuesta» pasa a «Ver Proyecto» solo al ganar (sondeo acotado en cliente: 1 s / 7 s + aviso no bloqueante; reutiliza `reload_doc`; sin tocar la generación async).
+- bump `0.50.0 → 0.51.0` (MINOR) + CONTINUITY (este commit).
+
+**Validación:** suite completa en `test-erpnext_proposals.localhost --lightmode` (ver reporte del PR); `ruff` + `prettier` + `mkdocs build --strict` OK. Aprovisionamiento y 182.35 validados en GUI (proposals-acti.dev).
+
+**Homologación staging/producción:** `bench --site <site> migrate` (sincroniza Number Cards/Charts standard, fixtures, Print Formats standard) + `bench build --app erpnext_proposals`. **Print Formats — reload forzado** tras merge (control de cambios del app): `frappe.reload_doc('ERPNext Proposals','Print Format','Propuesta Comercial',force=True)` y `…'Rentabilidad Estimada',force=True)` (este PR **sincroniza el html del PF interno Rentabilidad Estimada**). Sin Custom Fields nuevos adicionales ni patches.
+
+**Pendientes (fuera de esta entrega):** merge/tag/release por autorización; **inmutabilidad documental (182.32)** queda pendiente explícito.
+
+> El contexto previo (v0.50.0 y anteriores) se conserva abajo como historial.
+
+---
+
+## PR previo — v0.50.0 (`feat/ssot-proposal-traceability`, mergeado)
 
 Commits:
 - `1e5ea64` — **feat(recurrencia): ADR-0040** — aprovisionamiento y facturación recurrente por Auto Repeat
