@@ -145,6 +145,67 @@ function show_project_link(frm) {
 		.catch(() => go(frm.doc.proposal_project));
 }
 
+// 182.35 — Actualización automática del menú «Propuesta» al pasar a «Ganada». El Project se crea en un job
+// ASÍNCRONO; mientras el vínculo `proposal_project` aún no está en el doc cargado, se consulta por la API
+// NATIVA (`frappe.db.get_value`) en un sondeo BREVE y ACOTADO. Al aparecer el vínculo se ejecuta UNA sola vez
+// `frm.reload_doc()` → el `refresh` existente dibuja «Ver Proyecto» (misma lógica que tras un refresh manual).
+// No sustituye ni modifica nada del lado servidor; complementa al receptor realtime (si el evento llega antes,
+// reload_doc ocurre y el sondeo se autodetiene por la guarda de `proposal_project`). Evita consultas
+// solapadas/duplicadas y se detiene al abandonar la cotización o al alcanzar el tiempo límite.
+function poll_proposal_project_link(frm) {
+	// Solo cuando aplica: Ganada, formalizada y SIN vínculo aún en el doc cargado.
+	if (frm.is_new() || frm.doc.docstatus !== 1) return;
+	if (frm.doc.workflow_state !== "Ganada" || frm.doc.proposal_project) return;
+	if (frm.__pp_poll) return; // ya hay un sondeo activo para este form → no duplicar
+
+	const name = frm.doc.name;
+	const deadline = Date.now() + 7000; // ventana breve acotada (máx. 7 s)
+	const stop = () => {
+		if (frm.__pp_poll) {
+			clearInterval(frm.__pp_poll);
+			frm.__pp_poll = null;
+		}
+		frm.__pp_inflight = false;
+	};
+	frm.__pp_poll = setInterval(() => {
+		// Abandono de la cotización o vínculo ya poblado → detener SIN aviso.
+		if (!cur_frm || cur_frm.doc.name !== name || cur_frm.doc.proposal_project) {
+			stop();
+			return;
+		}
+		// Tiempo límite (7 s) sin detectar el proyecto → aviso NO bloqueante y detener. Sin reintentar la
+		// creación ni ejecutar acciones adicionales: solo informar.
+		if (Date.now() > deadline) {
+			stop();
+			frappe.show_alert(
+				{
+					message: __("Aún no se ha confirmado la creación del proyecto"),
+					indicator: "orange",
+				},
+				7
+			);
+			return;
+		}
+		if (frm.__pp_inflight) return; // evita consultas solapadas/duplicadas
+		frm.__pp_inflight = true;
+		frappe.db
+			.get_value("Quotation", name, "proposal_project")
+			.then((r) => {
+				frm.__pp_inflight = false;
+				const link = r && r.message && r.message.proposal_project;
+				if (!link) return;
+				stop();
+				// Reutiliza la recarga existente SOLO una vez; el refresh redibuja «Ver Proyecto».
+				if (cur_frm && cur_frm.doc.name === name && !cur_frm.doc.proposal_project) {
+					frm.reload_doc();
+				}
+			})
+			.catch(() => {
+				frm.__pp_inflight = false;
+			});
+	}, 1000);
+}
+
 // ── Vista previa de la propuesta (pestaña "Vista previa") ──────────────────────
 // Render editorial (solo lectura) de las secciones materializadas. Lee EXCLUSIVAMENTE
 // frm.doc.proposal_sections (sin segunda copia, sin Page, sin llamada al servidor). Reutiliza la
@@ -809,6 +870,9 @@ frappe.ui.form.on("Quotation", {
 				},
 				__("Propuesta")
 			);
+			// Ganada y aún sin vínculo (Project creándose en background): sondeo breve que, al aparecer
+			// `proposal_project`, hace `reload_doc()` una vez → el menú pasa a «Ver Proyecto» sin refresco manual.
+			poll_proposal_project_link(frm);
 		}
 
 		// Selector de secciones opcionales (Table MultiSelect). Va AL FINAL y PROTEGIDO: un fallo aquí
