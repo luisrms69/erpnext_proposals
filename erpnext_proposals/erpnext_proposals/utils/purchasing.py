@@ -463,3 +463,191 @@ def get_purchase_commitments(project: str) -> dict:
 		"total_committed": total_committed,
 		"total_billed": total_billed,
 	}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# ADR-0040 (corrección 2026-12): aprovisionamiento OV → OC SIN Material Request. Desde el menú
+# «Aprovisionamiento» de la Orden de Venta, el comprador genera Órdenes de Compra NATIVAS a partir de los
+# requerimientos AUTORIZADOS de la propuesta (productos vendidos comprables `sold_mirror` + insumos externos
+# comprables `external_input`), eligiendo proveedor y partidas pendientes. Reutiliza `Proposal Required Item`,
+# `proposal_required_item`, `_authorized_conditions` y el marcador `[PRI:<fila>]`. El control de pendientes se
+# basa en `Purchase Order Item` (NO en Material Request). Sin campos/tablas nuevos.
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _ordered_qty_for_required(pri_name: str) -> float:
+	"""Cantidad YA ordenada de un Proposal Required Item: Σ ``Purchase Order Item.qty`` con
+	``proposal_required_item`` = esa fila, en OC **no canceladas** (``docstatus < 2``). Base del control de
+	pendientes SIN Material Request: las compras **parciales** acumulan; una OC **cancelada** (docstatus=2)
+	**libera** su cantidad; una OC en **Borrador** la reserva (evita duplicar ante solicitudes simultáneas)."""
+	if not pri_name:
+		return 0.0
+	return flt(
+		sum(
+			flt(d.qty)
+			for d in frappe.get_all(
+				"Purchase Order Item",
+				filters={"proposal_required_item": pri_name, "docstatus": ["<", 2]},
+				fields=["qty"],
+			)
+		)
+	)
+
+
+def _purchasable_requirement_rows(project: str) -> list:
+	"""Filas ``Proposal Required Item`` COMPRABLES y PENDIENTES de TODAS las propuestas formalizadas ligadas a
+	este Project (raíz + addendas con ``proposal_project`` = este proyecto; así los insumos de una addenda SIN
+	ingreso se adquieren desde la OV del proyecto RAÍZ). Comprable = ``requirement_kind`` ∈
+	{``sold_mirror``, ``external_input``} con ``Item.is_purchase_item=1``. Excluye servicios vendidos (no
+	tienen Required Item) y coordinación interna (``is_purchase_item=0``, p. ej. PMO). Pendiente = qty
+	requerida - qty ya ordenada (sin duplicar)."""
+	rows = []
+	q_names = frappe.get_all("Quotation", filters={"proposal_project": project, "docstatus": 1}, pluck="name")
+	for qn in q_names:
+		q = frappe.get_doc("Quotation", qn)
+		for ri in q.get("required_items") or []:
+			if ri.get("requirement_kind") not in ("sold_mirror", "external_input"):
+				continue
+			if not frappe.db.get_value("Item", ri.item, "is_purchase_item"):
+				continue
+			required = flt(ri.qty) or 1.0
+			ordered = _ordered_qty_for_required(ri.name)
+			pending = flt(required - ordered)
+			if pending <= 0:
+				continue
+			cond = _authorized_conditions(ri)
+			rows.append(
+				{
+					"source_quotation": qn,
+					"requirement": ri.name,
+					"requirement_kind": ri.get("requirement_kind"),
+					"item": ri.item,
+					"item_name": frappe.db.get_value("Item", ri.item, "item_name") or ri.item,
+					"uom": ri.get("uom"),
+					"required_qty": required,
+					"ordered_qty": ordered,
+					"pending_qty": pending,
+					"supplier": cond["supplier"],
+					"currency": cond["currency"],
+					"recurring": cond["behavior"] == "recurring",
+					"frequency": cond["frequency"],
+					"manufacturer": ri.get("manufacturer"),
+					"manufacturer_part_no": ri.get("manufacturer_part_no"),
+					"description": ri.get("description"),
+				}
+			)
+	return rows
+
+
+@frappe.whitelist()
+def get_procurement_lines(sales_order: str) -> dict:
+	"""Partidas comprables PENDIENTES para aprovisionar desde una Orden de Venta (ADR-0040, OV → OC sin MR):
+	productos vendidos comprables (``sold_mirror``) + insumos externos comprables (``external_input``) de las
+	propuestas del Project de la OV. **Solo lectura**; el comprador elige proveedor y cantidad en la GUI."""
+	so = frappe.get_doc("Sales Order", sales_order)
+	so.check_permission("read")
+	project = so.get("project")
+	if not project:
+		frappe.throw(
+			_("La Orden de Venta no está vinculada a un Proyecto; no hay requerimientos que aprovisionar.")
+		)
+	return {"sales_order": so.name, "project": project, "lines": _purchasable_requirement_rows(project)}
+
+
+@frappe.whitelist()
+def make_purchase_order_from_requirements(sales_order: str, supplier: str, rows: str | None = None):
+	"""Construye (SIN guardar) una **Orden de Compra NATIVA** con los requerimientos comprables PENDIENTES
+	seleccionados desde la OV (ADR-0040, OV → OC **sin** Material Request). Preserva identidad/cantidad/uom y
+	la trazabilidad (``proposal_required_item`` + marcador ``[PRI:<fila>]`` + Project); **NO impone precio**
+	(lo fija el flujo de compras) ni fuerza el guardado (el comprador revisa/formaliza). **Revalida los
+	PENDIENTES EN SERVIDOR** (parciales, OC canceladas, solicitudes simultáneas) y excluye servicios y
+	coordinación interna. La cantidad es la de **UNA ocurrencia** (no el total contractual); la recurrencia la
+	configura Auto Repeat (``suggest_auto_repeat``). Para addendas sin ingreso, la OV es la del proyecto RAÍZ."""
+	so = frappe.get_doc("Sales Order", sales_order)
+	so.check_permission("read")
+	frappe.has_permission("Purchase Order", "create", throw=True)
+	if not supplier:
+		frappe.throw(_("Selecciona un proveedor para generar la Orden de Compra."))
+	project = so.get("project")
+	selected = frappe.parse_json(rows) if isinstance(rows, str) else (rows or [])
+	want = {r["requirement"]: flt(r.get("qty")) for r in selected if r.get("requirement")}
+	if not want:
+		frappe.throw(_("Selecciona al menos una partida pendiente."))
+
+	# Trazabilidad NATIVA OV↔OC por `Purchase Order Item.sales_order` (enlace a nivel de documento, NO drop-ship):
+	#  - Habilita las Conexiones nativas en AMBOS sentidos SIN botones ni override de dashboard:
+	#      · OC→OV: dashboard de Purchase Order, internal_links {"Sales Order": ["items","sales_order"]}.
+	#      · OV→OC: el dashboard de Sales Order prueba el sentido externo (no hay drop-ship en `items.purchase_order`)
+	#        y cuenta las OC por `Purchase Order Item.sales_order == esta OV`.
+	#  - `sales_order` se fija en TODAS las partidas de aprovisionamiento (vendidas y externas), porque la OC se
+	#    genera DESDE esa OV y le sirve. NO afecta `ordered_qty`: el status_updater nativo une por `sales_order_item`.
+	#  - `sales_order_item` se fija SOLO en el espejo `sold_mirror` (renglón vendido real): eso alimenta el
+	#    `ordered_qty` de la OV. Los `external_input` NO llevan `sales_order_item` (no existen como renglón vendido):
+	#    sin asociación falsa y sin tocar `ordered_qty`.
+	so_item_by_qi = {it.quotation_item: it.name for it in so.items if it.get("quotation_item")}
+	so_items_by_code = {}
+	for it in so.items:
+		so_items_by_code.setdefault(it.item_code, []).append(it.name)
+
+	po = frappe.new_doc("Purchase Order")
+	po.supplier = supplier
+	po.company = so.company
+	po.project = project
+	po.transaction_date = nowdate()
+	schedule = add_days(nowdate(), 7)
+	currency = None
+	for pri_name, qty_req in want.items():
+		if not frappe.db.exists("Proposal Required Item", pri_name):
+			continue
+		ri = frappe.get_doc("Proposal Required Item", pri_name)
+		# Defensa en servidor: solo comprables; servicios/coordinación interna quedan fuera.
+		if ri.get("requirement_kind") not in ("sold_mirror", "external_input"):
+			continue
+		if not frappe.db.get_value("Item", ri.item, "is_purchase_item"):
+			continue
+		# Revalidación FRESCA del pendiente (parciales, canceladas, concurrencia): nunca se ordena de más.
+		pending = flt((flt(ri.qty) or 1.0) - _ordered_qty_for_required(pri_name))
+		qty = min(flt(qty_req) or pending, pending)
+		if qty <= 0:
+			continue
+		cond = _authorized_conditions(ri)
+		currency = currency or cond["currency"]
+		desc = (ri.get("description") or ri.item).strip()
+		item_row = {
+			"item_code": ri.item,
+			"qty": qty,  # ocurrencia, NO total contractual (Auto Repeat replica)
+			"uom": ri.get("uom"),
+			"schedule_date": schedule,
+			"manufacturer": ri.get("manufacturer"),
+			"manufacturer_part_no": ri.get("manufacturer_part_no"),
+			"description": f"{desc}\n{_PRI_MARKER.format(row=pri_name)}",
+			"proposal_required_item": pri_name,
+			"project": project,
+			# Enlace a nivel documento a la OV de origen (todas las partidas). Habilita Conexiones nativas OV↔OC.
+			"sales_order": so.name,
+		}
+		# Solo el espejo `sold_mirror` lleva además `sales_order_item` (renglón vendido real) → alimenta el
+		# `ordered_qty` nativo de la OV. Se resuelve por el Quotation Item de origen
+		# (`source_item_row` → `Sales Order Item.quotation_item`); respaldo por item_code SOLO si es inequívoco.
+		# `external_input` NO lleva `sales_order_item` (sin asociación falsa, sin afectar `ordered_qty`).
+		if ri.get("requirement_kind") == "sold_mirror":
+			so_item = so_item_by_qi.get(ri.get("source_item_row"))
+			if not so_item:
+				codes = so_items_by_code.get(ri.item) or []
+				so_item = codes[0] if len(codes) == 1 else None
+			if so_item:
+				item_row["sales_order_item"] = so_item
+		po.append("items", item_row)
+	if not po.items:
+		frappe.throw(_("No hay cantidades pendientes por aprovisionar (ya ordenadas o canceladas)."))
+	if currency:
+		po.currency = currency
+	# Precarga NATIVA de ERPNext (idéntica al postprocess de `make_purchase_order`): rellena los campos de
+	# artículo y documento (item_name, stock_uom, conversion_factor, description faltante, impuestos) SIN
+	# replicar su lógica. El cost_center NO lo fijamos a mano: get_item_details lo resuelve desde el `project`
+	# del renglón (que estampamos) → `Project.cost_center` = el cost center de la propuesta/OV, conservando la
+	# trazabilidad OV ↔ propuesta ↔ Project. No sobreescribe `description` (lleva el marcador `[PRI:<fila>]`:
+	# no está en `force_item_fields`) ni `project`.
+	po.run_method("set_missing_values")
+	po.run_method("calculate_taxes_and_totals")
+	return po

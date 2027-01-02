@@ -3,8 +3,10 @@
 ## Estado
 
 **Aceptada e IMPLEMENTADA — consolidada 2026-12-28.** **Auto Repeat NATIVO es el único mecanismo de
-recurrencia en compras y ventas**; el generador propio de ventas fue **retirado** (ver §4). Compras: OV→OC
-nativo + MR opcional, sin imponer costo. Ventas: factura inicial preparada por Proposals + Auto Repeat nativo
+recurrencia en compras y ventas**; el generador propio de ventas fue **retirado** (ver §4). Compras: **OV→OC
+nativo desde el menú «Aprovisionamiento» de la OV** (corrección 2026-12; **Material Request retirado** del
+flujo operativo, conservado como mecanismo histórico — ver §2 ter), sin imponer costo. Ventas: factura
+inicial preparada por Proposals + Auto Repeat nativo
 + hook de trazabilidad + ajuste de remanente (multimoneda correcto). Define cómo una
 **propuesta autorizada** (Quotation ganada + addendas) origina el
 **aprovisionamiento** (compras) y la **facturación recurrente** sin fraccionar licencias ni crear sistemas
@@ -72,31 +74,42 @@ flujo nativo; la recurrencia es el **Auto Repeat nativo opcional** (el comprador
 `proposal_required_item` + el `proposal_group` de origen conservan la trazabilidad y el histórico contractual
 (ROOT vs addenda vs renovación).
 
-### 2 ter. Compras opera desde Material Request — dos entradas, sin rediseño
+### 2 ter. Compras opera desde la ORDEN DE VENTA — Material Request RETIRADO (corrección 2026-12)
+
+> **Corrección 2026-12 (supera la versión previa basada en Material Request).** El aprovisionamiento de
+> Proposals **ya no usa Material Request** como entrada operativa. **Toda** la compra —productos vendidos
+> comprables e insumos externos comprables— se genera como **Orden de Compra NATIVA desde el menú
+> «Aprovisionamiento» de la Orden de Venta** del proyecto. `make_material_request` se **conserva como
+> mecanismo histórico** (no se cablea en la GUI); el mapeo nativo MR→OC de ERPNext no se toca.
 
 El aprovisionamiento **no** se traslada al Project ni se rediseña el flujo nativo, y Proposals **no impone el
 costo estimado en la OC**: el comprador decide proveedor, precio, plazo y periodicidad por el flujo nativo de
-ERPNext. Dos entradas **disjuntas** según si el requerimiento está representado en una Orden de Venta:
+ERPNext. **Una sola entrada operativa (OV → OC)**, que recupera los requerimientos AUTORIZADOS de la
+propuesta (`get_procurement_lines` / `make_purchase_order_from_requirements`):
 
-- **Representado en una OV (producto vendido, incl. licenciamiento NCE):** se adquiere por el **nativo**
-  Orden de Venta → **Orden de Compra** (`sales_order.make_purchase_order`: proveedor/proyecto/cantidad/moneda;
-  el precio lo resuelve el flujo nativo del proveedor). El enlace `proposal_required_item` **no** vive en
-  `Sales Order Item`; un hook `before_validate` **en Material Request y en Purchase Order**
-  (`backfill_proposal_required_item`) lo **estampa** resolviendo el espejo `sold_mirror`
-  (`sales_order_item → quotation_item →` Proposal Required Item cuyo `source_item_row` es ese Quotation Item)
-  y eleva el Project al encabezado (trazabilidad, **no costo**). Por ser `no_copy=0`, el enlace **sobrevive a
-  la regeneración por Auto Repeat** y alimenta la comparación estimado/real. **Sin campo nuevo** en Sales
-  Order Item y sin tocar el mapeo nativo. (La ruta nativa OV→OC **no** reproduce el precio negativo de la
-  Incidencia 02: ese artefacto venía de la precarga que imponía costo, ya retirada.)
-- **No representado en una OV (insumo externo `external_input`):** se complementa con una Material Request
-  **opcional** generada por Proposals (`make_material_request`), acotada a `requirement_kind=external_input` y
-  a items realmente **comprables** (`is_purchase_item=1`); de ella se crea la OC por el **MR→OC nativo**. Se
-  **excluye** el canal `nce` (va por OV→OC). Un insumo de coordinación interna (`is_purchase_item=0`, p. ej.
-  COORD-LICENCIAS) **no** es una compra: permanece como tarea operativa «Aprovisionar», no como requerimiento
-  de compra.
+- **Productos vendidos comprables (`sold_mirror`, `is_purchase_item=1`)** e **insumos externos comprables
+  (`external_input`, `is_purchase_item=1`)** de las propuestas ligadas al Project (raíz + addendas; los
+  insumos de una addenda **sin ingreso** se adquieren desde la OV del proyecto **raíz**). El comprador elige
+  proveedor y las **partidas PENDIENTES** (con cantidad); se genera una **OC nativa** (no guardada) con
+  identidad/cantidad/uom preservadas, `proposal_required_item` + marcador `[PRI:<fila>]` + Project, y **sin
+  precio impuesto**. La cantidad es la de **una ocurrencia** (no el total contractual); la recurrencia la
+  configura **Auto Repeat** (`suggest_auto_repeat`).
+- **Control de pendientes (sin MR):** pendiente = qty requerida − Σ `Purchase Order Item.qty` con
+  `proposal_required_item` (OC **no canceladas**, `docstatus<2`). Las compras **parciales** acumulan, una OC
+  **cancelada** libera su cantidad, y una OC en **Borrador** la reserva (evita duplicar ante solicitudes
+  simultáneas). Revalidado **en servidor** al generar la OC (nunca sobre-ordena).
+- **Exclusiones:** los **servicios vendidos no comprables** (p. ej. consultoría) no tienen Required Item y no
+  se compran; la **coordinación interna** (`is_purchase_item=0`, p. ej. PMO) **no** es compra: permanece como
+  tarea operativa «Aprovisionar».
+- **Trazabilidad:** el hook `before_validate` en Purchase Order (`backfill_proposal_required_item`) sigue
+  estampando `proposal_required_item` cuando una OC se crea por el mapeo nativo OV→OC (resolviendo el espejo
+  `sold_mirror`) y eleva el Project al encabezado; el camino desde el menú de la OV ya estampa el enlace
+  directamente. Por `no_copy=0`, el enlace **sobrevive a Auto Repeat** y alimenta la comparación
+  estimado/real. **Sin campo nuevo** en Sales Order Item. (La ruta OV→OC **no** reproduce el precio negativo
+  de la Incidencia 02: ese artefacto venía de la precarga que imponía costo, ya retirada.)
 
-**Comunicación a Compras:** **notificaciones nativas** de Material Request; no se construye mecanismo de
-comunicaciones propio. **Trazabilidad y comparación estimado vs real sin imponer costo:** la OC conserva el
+**Comunicación a Compras:** **notificaciones nativas** de la Orden de Compra (y de Auto Repeat); no se
+construye mecanismo de comunicaciones propio. **Trazabilidad y comparación estimado vs real sin imponer costo:** la OC conserva el
 enlace a la propuesta (`proposal_required_item`) y `get_purchase_commitments` compara el **estimado** (motor,
 resolviendo el espejo `sold_mirror` por `source_item_row` hacia la línea económica **vendida**) contra el
 **real** (OC/PI). El **Plan de compras** es **consulta informativa** (no genera documentos). La **facturación

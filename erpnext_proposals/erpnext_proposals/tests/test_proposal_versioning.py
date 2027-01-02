@@ -12,7 +12,7 @@ from frappe.utils import flt
 
 from erpnext_proposals.erpnext_proposals.tests.fiscal_year import (
 	cleanup_fiscal_year,
-	ensure_current_fiscal_year,
+	ensure_fiscal_years_around,
 )
 from erpnext_proposals.erpnext_proposals.utils.proposal_versioning import (
 	assert_single_live_proposal_for_group,
@@ -26,7 +26,11 @@ class TestProposalVersioning(unittest.TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		cls._setup_masters()
-		cls._created_fy = ensure_current_fiscal_year()
+		# Estos tests crean propuestas con fechas ANTIGUAS (`add_days(today, -10)` / `-days_old`), que cerca del
+		# cambio de año caen en el ejercicio fiscal PREVIO. El site fresco de CI solo tiene el FY del año actual →
+		# `FiscalYearError`. Se siembran los FY del rango [año-1 .. año+1] (robusto en cualquier fecha del año) y
+		# se restauran en tearDownClass borrando SOLO los que esta prueba creó (preserva los preexistentes).
+		cls._created_fy = ensure_fiscal_years_around(1, 1)
 		cls._extra = []  # Quotations creadas por tests B3 (limpieza en tearDownClass)
 		cls.v1 = cls._make_submitted_rejected_quotation()
 		cls.v1_fresh = cls._make_submitted_rejected_quotation(suffix="_fresh")

@@ -111,3 +111,126 @@ frappe.ui.form.on("Sales Order", {
 		);
 	},
 });
+
+// ADR-0040 (OV → OC sin Material Request) — Aprovisionamiento desde la Orden de Venta: el comprador genera
+// Órdenes de Compra NATIVAS a partir de los requerimientos AUTORIZADOS de la propuesta (productos vendidos
+// comprables `sold_mirror` + insumos externos comprables `external_input`), eligiendo proveedor y partidas
+// PENDIENTES. Excluye servicios y coordinación interna (filtro de servidor por `is_purchase_item`). No usa MR.
+//
+// El botón se (re)registra en `refresh` Y en `onload_post_render`: Frappe limpia los botones en cada refresh
+// pero NO siempre dispara `refresh` al volver a un formulario ya renderizado (p. ej. navegación SPA de regreso
+// tras generar la OC), lo que hacía desaparecer el menú aunque quedaran partidas pendientes. `add_inner_button`
+// deduplica por etiqueta dentro del grupo, así que registrar en ambos eventos es idempotente (no duplica).
+frappe.ui.form.on("Sales Order", {
+	refresh(frm) {
+		erpnext_proposals_add_po_button(frm);
+	},
+	onload_post_render(frm) {
+		erpnext_proposals_add_po_button(frm);
+	},
+});
+
+function erpnext_proposals_add_po_button(frm) {
+	if (frm.doc.docstatus !== 1 || !frm.doc.project) return;
+	const linked = (frm.doc.items || []).some((it) => it.quotation_item);
+	if (!linked) return;
+	frm.add_custom_button(
+		__("Generar Orden de Compra"),
+		() => erpnext_proposals_generate_po(frm),
+		__("Aprovisionamiento")
+	);
+}
+
+function erpnext_proposals_generate_po(frm) {
+	frappe
+		.call({
+			method: "erpnext_proposals.erpnext_proposals.utils.purchasing.get_procurement_lines",
+			args: { sales_order: frm.doc.name },
+			freeze: true,
+		})
+		.then((r) => {
+			const lines = (r.message || {}).lines || [];
+			if (!lines.length) {
+				frappe.msgprint(
+					__("No hay insumos comprables pendientes por aprovisionar para este proyecto.")
+				);
+				return;
+			}
+			const esc = frappe.utils.escape_html;
+			const rows_html = lines
+				.map((l, i) => {
+					const sup = l.supplier ? ` · ${esc(l.supplier)}` : "";
+					const rec = l.recurring ? ` · ${esc(l.frequency || __("recurrente"))}` : "";
+					return (
+						`<tr>` +
+						`<td><input type="checkbox" data-sel="${i}" checked></td>` +
+						`<td>${esc(l.item_name || l.item)}<br><small class="text-muted">${esc(
+							l.item
+						)}${sup}${rec}</small></td>` +
+						`<td class="text-right">${l.ordered_qty}/${l.required_qty}</td>` +
+						`<td><input type="number" class="form-control input-sm" data-qty="${i}" value="${l.pending_qty}" min="0" max="${l.pending_qty}" step="any" style="width:90px"></td>` +
+						`<td>${esc(l.uom || "")}</td>` +
+						`</tr>`
+					);
+				})
+				.join("");
+			const d = new frappe.ui.Dialog({
+				title: __("Generar Orden de Compra desde requerimientos"),
+				fields: [
+					{
+						fieldname: "supplier",
+						fieldtype: "Link",
+						label: __("Proveedor"),
+						options: "Supplier",
+						reqd: 1,
+					},
+					{ fieldtype: "HTML", fieldname: "lines" },
+				],
+				primary_action_label: __("Generar"),
+				primary_action(values) {
+					const sel = [];
+					d.fields_dict.lines.$wrapper.find("input[data-sel]:checked").each(function () {
+						const i = this.getAttribute("data-sel");
+						const qty = flt(
+							d.fields_dict.lines.$wrapper.find(`input[data-qty="${i}"]`).val()
+						);
+						if (qty > 0) sel.push({ requirement: lines[i].requirement, qty });
+					});
+					if (!sel.length) {
+						frappe.msgprint(
+							__("Selecciona al menos una partida con cantidad mayor que 0.")
+						);
+						return;
+					}
+					frappe
+						.call({
+							method: "erpnext_proposals.erpnext_proposals.utils.purchasing.make_purchase_order_from_requirements",
+							args: {
+								sales_order: frm.doc.name,
+								supplier: values.supplier,
+								rows: JSON.stringify(sel),
+							},
+							freeze: true,
+							freeze_message: __("Generando Orden de Compra…"),
+						})
+						.then((res) => {
+							if (!res.message) return;
+							d.hide();
+							const doclist = frappe.model.sync(res.message);
+							frappe.set_route("Form", "Purchase Order", doclist[0].name);
+						});
+				},
+			});
+			d.fields_dict.lines.$wrapper.html(
+				`<table class="table table-sm" style="margin:0">` +
+					`<thead><tr><th></th><th>${__("Insumo")}</th><th class="text-right">${__(
+						"Ordenado/Req."
+					)}</th><th>${__("Cantidad")}</th><th>${__("UdM")}</th></tr></thead>` +
+					`<tbody>${rows_html}</tbody></table>` +
+					`<div class="text-muted small" style="padding:4px 2px">${__(
+						"Solo partidas comprables pendientes (productos vendidos e insumos externos). Servicios y coordinación interna quedan fuera. El precio lo fija el flujo de compras."
+					)}</div>`
+			);
+			d.show();
+		});
+}

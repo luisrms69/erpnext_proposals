@@ -20,6 +20,15 @@ frappe.ui.form.on("Quotation", {
 		// Acceso directo al configurador ÚNICO de insumos externos (equipos/materiales/servicios de compra).
 		frm.add_custom_button(__("Agregar insumos externos"), () => CFG.captureExternals(frm));
 		CFG._maybeAutoOpenWizard(frm);
+		// «Configurar producto o servicio»: edición GENERAL por modalidad (ADR-0038). Reabre el MISMO
+		// configurador del renglón SELECCIONADO en modo edición, usando su identificador DEFINITIVO. Solo sobre
+		// cotización guardada y sin cambios pendientes (patrón nativo: referencias al `name` ya persistido).
+		if (frm.fields_dict.items && frm.fields_dict.items.grid) {
+			frm.fields_dict.items.grid.add_custom_button(
+				__("Configurar producto o servicio"),
+				() => CFG.edit_row(frm)
+			);
+		}
 	},
 });
 
@@ -88,6 +97,157 @@ CFG._claim_item_row = function (frm, values) {
 		row = frm.add_child("items", values);
 	}
 	return row;
+};
+
+// --- Edición GENERAL por renglón (todas las modalidades) --------------------------------------------
+// Entrada única desde el botón de grid: toma el renglón SELECCIONADO (identidad por `name`, no solo por
+// item_code), resuelve su modalidad con el MISMO resolutor que usó al crearlo y reabre su configurador en
+// modo edición. Las modalidades núcleo (convencional/servicio/bolsa) reusan sus `capture_*`; el handler
+// externo (p. ej. Cotizador Microsoft) se atenderá en su app con el MISMO contrato `editCtx`.
+CFG.edit_row = function (frm) {
+	if (frm.doc.docstatus !== 0) return;
+	// Solo sobre cotización GUARDADA y SIN cambios pendientes: así el renglón tiene su `name` definitivo y los
+	// enlaces (source_row/source_item_row) se establecen contra identificadores persistidos (patrón nativo).
+	if (frm.is_new() || frm.is_dirty()) {
+		frappe.msgprint(
+			__(
+				"Guarde la cotización (sin cambios pendientes) antes de «Configurar producto o servicio»: así el renglón tiene su identificador definitivo."
+			)
+		);
+		return;
+	}
+	const sel = (frm.fields_dict.items.grid.get_selected_children() || []).filter(Boolean);
+	if (sel.length === 0) {
+		frappe.msgprint(__("Seleccione (☑) el renglón que desea configurar."));
+		return;
+	}
+	if (sel.length > 1) {
+		frappe.msgprint(__("Seleccione un solo renglón para configurarlo."));
+		return;
+	}
+	const row = sel[0];
+	if (!row.item_code) {
+		frappe.msgprint(__("El renglón seleccionado no tiene un artículo."));
+		return;
+	}
+	frappe
+		.xcall(M + ".resolve_profile", { item_code: row.item_code, company: frm.doc.company })
+		.then((res) => {
+			const profile = (res && res.profile) || "convencional";
+			frappe.db.get_value("Item", row.item_code, "item_name").then((r) => {
+				const item_name = (r.message || {}).item_name || row.item_code;
+				const editCtx = { mode: "edit", row, context: CFG._load_row_context(frm, row) };
+				if (profile === "servicio_profesional")
+					return CFG.capture_service(frm, row.item_code, item_name, editCtx);
+				if (profile === "bolsa_horas")
+					return CFG.capture_hours(frm, row.item_code, item_name, editCtx);
+				if (profile === "convencional")
+					return CFG.capture_products(
+						frm,
+						row.item_group,
+						row.item_code,
+						item_name,
+						editCtx
+					);
+				// Handler externo / modalidad sin editor propio todavía: el contrato `editCtx` ya está listo
+				// para que su app (p. ej. acti_customs) lo consuma. Entre tanto, no se edita (sin duplicar).
+				frappe.msgprint(
+					__(
+						"La edición de esta modalidad ({0}) se habilitará junto con su configurador. El contrato de edición ya está disponible para integrarlo.",
+						[profile]
+					)
+				);
+			});
+		});
+};
+
+// Localiza el Quotation Item existente por su `name` (identidad inequívoca del renglón).
+CFG._find_item_row = function (frm, rowname) {
+	return (frm.doc.items || []).find((r) => r.name === rowname) || null;
+};
+
+// Recupera —en memoria, sin endpoint— TODA la información capturada del renglón, agnóstica de modalidad:
+// campos del propio Quotation Item + derivados (actividades comerciales e insumos externos de ESTE renglón).
+// Clave de pertenencia: `source_row`/`source_item_row == row.name` (preferente) con respaldo por `item_code`
+// para filas heredadas sin enlace. NO incluye PMO (is_internal_cost_task=1) ni sold_mirror (técnicos).
+CFG._load_row_context = function (frm, row) {
+	// Respaldo por `item_code`: si `source_row` quedó OBSOLETO (nombre de cliente del alta que Frappe rehasheó
+	// al guardar y no corresponde a ningún renglón actual) o está vacío, se recupera por `item_code` del renglón.
+	const itemNames = new Set((frm.doc.items || []).map((r) => r.name));
+	const belongsScope = (s) =>
+		!s.is_internal_cost_task &&
+		!s.auto_generated &&
+		(s.source_row === row.name ||
+			((!s.source_row || !itemNames.has(s.source_row)) && s.item_code === row.item_code));
+	const activities = (frm.doc.quotation_scope_items || [])
+		.filter(belongsScope)
+		.map((s) => ({ grade: s.grade, estimated_hours: s.estimated_hours, title: s.title }));
+	const externals = (frm.doc.required_items || [])
+		// Solo insumos externos REALES capturados por el comercial: external_input + NO auto_generated. Excluye
+		// paquetes de coordinación interna (p. ej. COORD-PMO-CASCADA, generado por regla, auto_generated=1) y
+		// sold_mirror. Discriminador existente; no confundir interno con externo.
+		.filter(
+			(r) =>
+				r.source_item_row === row.name &&
+				r.requirement_kind === "external_input" &&
+				!r.auto_generated
+		)
+		.map((e) => ({
+			item: e.item,
+			qty: e.qty,
+			uom: e.uom,
+			supplier: e.supplier,
+			description: e.description,
+			source_item_row: row.name,
+		}));
+	return {
+		rate: row.rate,
+		qty: row.qty,
+		term: row.proposal_commitment_months,
+		supplier: row.proposal_supplier,
+		manufacturer: row.proposal_manufacturer,
+		part_no: row.proposal_manufacturer_part_no,
+		activities,
+		externals,
+	};
+};
+
+// Reemplaza EXCLUSIVAMENTE las actividades comerciales de ESTE renglón (no toca PMO/internas ni actividades
+// de otros renglones) y re-agrega el set editado estampando `source_row` para dejar la relación inequívoca.
+CFG._reconcile_commercial_activities = function (frm, row, activities) {
+	// Mismo criterio de pertenencia que la recuperación (incluye respaldo por item_code si source_row obsoleto).
+	const itemNames = new Set((frm.doc.items || []).map((r) => r.name));
+	const belongs = (s) =>
+		!s.is_internal_cost_task &&
+		!s.auto_generated &&
+		(s.source_row === row.name ||
+			((!s.source_row || !itemNames.has(s.source_row)) && s.item_code === row.item_code));
+	frm.doc.quotation_scope_items = (frm.doc.quotation_scope_items || []).filter(
+		(s) => !belongs(s)
+	);
+	frm.refresh_field("quotation_scope_items");
+	CFG._add_activities(frm, row.item_code, activities, row.name);
+};
+
+// Reemplaza EXCLUSIVAMENTE los insumos externos de ESTE renglón (preserva sold_mirror, paquetes internos y
+// los insumos de otros renglones).
+CFG._reconcile_externals = function (frm, row, externals) {
+	// Reemplaza SOLO los insumos externos REALES del comercial (external_input + NO auto_generated). PRESERVA
+	// los paquetes de coordinación interna (COORD-PMO-CASCADA, auto_generated=1) y sold_mirror → no se borran
+	// accidentalmente al guardar, y sus actividades/costos/vínculos PMO quedan intactos.
+	frm.doc.required_items = (frm.doc.required_items || []).filter(
+		(r) =>
+			!(
+				r.source_item_row === row.name &&
+				r.requirement_kind === "external_input" &&
+				!r.auto_generated
+			)
+	);
+	frm.refresh_field("required_items");
+	CFG._add_externals(
+		frm,
+		(externals || []).map((e) => Object.assign({}, e, { source_item_row: row.name }))
+	);
 };
 
 // Homologa las acciones de TODOS los configuradores especializados con los botones NATIVOS del
@@ -708,86 +868,11 @@ CFG.dispatch = function (frm, item_code, item_group, resolved) {
 // `item_code` (get_item_details), que puebla nombre, UdM, factor de conversión y precio de lista — igual
 // que al teclear el artículo en la grilla. Funciona en cotizaciones nuevas sin guardar. El artículo ya
 // viene elegido del selector comercial (paso 1); aquí se muestra por su NOMBRE (no por el código).
-CFG.capture_products = function (frm, item_group, item_code, item_name) {
-	const currency = frm.doc.currency || "";
-	const d = new frappe.ui.Dialog({
-		title: __("Agregar producto"),
-		fields: [
-			{
-				fieldtype: "Data",
-				fieldname: "item_display",
-				label: __("Producto"),
-				read_only: 1,
-				default: item_name || item_code,
-			},
-			{ fieldtype: "Float", fieldname: "qty", label: __("Cantidad"), default: 1 },
-			{ fieldtype: "Column Break" },
-			{
-				fieldtype: "Currency",
-				fieldname: "rate",
-				label: currency ? __("Precio unitario ({0})", [currency]) : __("Precio unitario"),
-				description: __("Opcional; si se omite, toma el de la lista de precios."),
-			},
-			{ fieldtype: "Section Break", label: __("Datos opcionales") },
-			{
-				fieldtype: "Link",
-				fieldname: "supplier",
-				label: __("Proveedor"),
-				options: "Supplier",
-			},
-			{
-				fieldtype: "Link",
-				fieldname: "manufacturer",
-				label: __("Fabricante"),
-				options: "Manufacturer",
-			},
-			{ fieldtype: "Data", fieldname: "part_no", label: __("No. de parte del fabricante") },
-		],
-	});
-	const addFn = async () => {
-		if (!(await CFG._add_product_line(frm, item_code, d))) return false; // error → no cierra
-		// La sugerencia de plantilla la dispara el handler nativo `Quotation Item.item_code` (Inc-05, disparador
-		// único); `_add_product_line` ya ejecutó ese evento al incorporar la línea. No se invoca aquí (evita doble).
-		frappe.show_alert({
-			message: __("«{0}» agregado a la propuesta.", [item_name || item_code]),
-			indicator: "green",
-		});
-		return true;
-	};
-	CFG._wireConfigActions(frm, d, addFn);
-	d.show();
-};
-
-// Agrega UNA línea de producto a la tabla nativa. Devuelve true si tuvo éxito; en error avisa y devuelve
-// false SIN cerrar el diálogo (recuperación de captura sin bloqueo).
-CFG._add_product_line = async function (frm, item_code, d) {
-	let row;
-	try {
-		const qty = flt(d.get_value("qty")) || 1;
-		row = CFG._claim_item_row(frm, { item_code, qty });
-		await frm.script_manager.trigger("item_code", row.doctype, row.name);
-		if (d.get_value("supplier")) row.proposal_supplier = d.get_value("supplier");
-		if (d.get_value("manufacturer")) row.proposal_manufacturer = d.get_value("manufacturer");
-		if (d.get_value("part_no")) row.proposal_manufacturer_part_no = d.get_value("part_no");
-		const rate = flt(d.get_value("rate"));
-		if (rate) await frappe.model.set_value(row.doctype, row.name, "rate", rate);
-		frm.refresh_field("items");
-		CFG._autofill_cost_center(frm);
-		return true;
-	} catch (e) {
-		// Recuperación: si el evento nativo falló, retira la fila parcial para no dejar la cotización
-		// en un estado imposible de guardar, y deja el diálogo abierto para reintentar.
-		if (row) {
-			frm.doc.items = (frm.doc.items || []).filter((r) => r.name !== row.name);
-			frm.refresh_field("items");
-		}
-		frappe.msgprint({
-			title: __("No se pudo agregar el producto"),
-			message: (e && e.message) || __("Revise los datos e intente de nuevo."),
-			indicator: "red",
-		});
-		return false;
-	}
+// Wrapper de compatibilidad: producto convencional = base de precio UNITARIA. El configurador es ÚNICO
+// (`capture_service`, abajo); este nombre se conserva para el dispatch y la edición existentes. El producto
+// puede llevar actividades/insumos opcionales (secciones colapsadas → interfaz simple si no se necesitan).
+CFG.capture_products = function (frm, item_group, item_code, item_name, editCtx) {
+	return CFG.capture_service(frm, item_code, item_name, editCtx, { basis: "unit" });
 };
 
 // Reconciliador genérico «único-o-manual» para un campo de cabecera (centro de costos / plantilla) a partir
@@ -801,26 +886,30 @@ CFG._add_product_line = async function (frm, item_code, d) {
 // Reutiliza el resolutor existente (no añade reglas ni tablas) y recomputa sobre el conjunto COMPLETO de
 // artículos, por lo que es independiente del orden de incorporación. La red de seguridad del servidor
 // (`before_validate`) mantiene el mismo fill-if-empty para el centro de costos.
+// Devuelve SIEMPRE una Promesa que se resuelve cuando la reconciliación —incluido el `set_value`— terminó,
+// para que los llamadores que incorporan artículos puedan ESPERARLA antes de guardar (evita la carrera en la
+// que el `set_value` tardío se pierde al guardar/recargar). No cambia la lógica único-o-manual ni la
+// precedencia; solo hace esperable el efecto.
 CFG._reconcile_header_field = function (frm, field, autoKey, resolver) {
-	if (frm.doc.docstatus !== 0) return;
+	if (frm.doc.docstatus !== 0) return Promise.resolve();
 	const current = frm.doc[field];
 	const isManual = current && frm[autoKey] !== current; // valor presente que la automatización no fijó
-	if (isManual) return; // respeta selección manual
+	if (isManual) return Promise.resolve(); // respeta selección manual
 	const item_codes = (frm.doc.items || []).map((r) => r.item_code).filter(Boolean);
 	const revoke = () => {
-		if (frm[autoKey] && frm.doc[field] === frm[autoKey]) frm.set_value(field, "");
+		const shouldClear = frm[autoKey] && frm.doc[field] === frm[autoKey];
 		frm[autoKey] = null;
+		return shouldClear ? frm.set_value(field, "") : Promise.resolve();
 	};
 	if (!item_codes.length) return revoke(); // sin artículos: retira una sugerencia automática previa
-	resolver(item_codes).then((value) => {
+	return resolver(item_codes).then((value) => {
 		// re-evaluar manual por si el usuario editó durante el await
 		if (frm.doc[field] && frm[autoKey] !== frm.doc[field]) return;
 		if (value) {
-			if (frm.doc[field] !== value) frm.set_value(field, value);
 			frm[autoKey] = value;
-		} else {
-			revoke(); // ya no hay valor único inequívoco → retirar sugerencia automática
+			return frm.doc[field] !== value ? frm.set_value(field, value) : undefined;
 		}
+		return revoke(); // ya no hay valor único inequívoco → retirar sugerencia automática
 	});
 };
 
@@ -842,7 +931,7 @@ CFG._autofill_cost_center = function (frm) {
 // argumento (item_code) se conserva por compatibilidad con los llamadores (p. ej. el evento nativo del
 // renglón y el Cotizador Microsoft) pero ya no se usa: el reconciliador opera sobre todos los artículos.
 CFG._suggest_template = function (frm, _item_code) {
-	CFG._reconcile_header_field(frm, "proposal_template", "__ep_tpl_auto", (item_codes) =>
+	return CFG._reconcile_header_field(frm, "proposal_template", "__ep_tpl_auto", (item_codes) =>
 		frappe
 			.call({
 				method: TPL + ".suggest_template_for_items",
@@ -973,9 +1062,16 @@ CFG._render_service_summary = function (frm, d, activities) {
 	if (!fd) return;
 	const $w = fd.$wrapper;
 	const totalH = (activities || []).reduce((s, a) => s + flt(a.estimated_hours), 0);
-	const months = cint(d.get_value("contract_term_months"));
+	// Duración EFECTIVA (solo presentación): la INDIVIDUAL del componente si está definida; si no, el plazo
+	// GENERAL de la propuesta (`proposal_contract_term_months`) — la misma que usa el motor económico. Si no
+	// hay ninguna, queda PENDIENTE. No modifica datos ni el motor.
+	const individual = cint(d.get_value("contract_term_months"));
+	const general = cint(frm.doc.proposal_contract_term_months);
+	const months = individual > 0 ? individual : general;
+	const inherited = !(individual > 0) && general > 0;
 	const avg = months > 0 ? totalH / months : 0;
 	const f2 = (n) => frappe.format(n, { fieldtype: "Float", precision: 2 });
+	const PENDIENTE = `<span class="text-muted">${__("pendiente de definir")}</span>`;
 	const cur = frm.doc.currency || "";
 	const panel = (costTxt, note) =>
 		CFG._capPanel(
@@ -985,10 +1081,15 @@ CFG._render_service_summary = function (frm, d, activities) {
 					totalH
 				)} h</b></td></tr>` +
 				`<tr><td>${__("Duración (meses)")}</td><td class="text-right">${
-					months || "—"
+					months > 0
+						? months +
+						  ` <small class="text-muted">(${
+								inherited ? __("heredada de la propuesta") : __("individual")
+						  })</small>`
+						: PENDIENTE
 				}</td></tr>` +
 				`<tr><td>${__("Promedio horas/mes")}</td><td class="text-right">${
-					months > 0 ? f2(avg) + " h" : "—"
+					months > 0 ? f2(avg) + " h" : PENDIENTE
 				}</td></tr>` +
 				`<tr><td>${__(
 					"Costo total estimado"
@@ -1034,10 +1135,12 @@ CFG._render_service_summary = function (frm, d, activities) {
 // --- Escritura NATIVA en las tablas del documento en memoria (frm.add_child) ------------------------
 // Espejo de utils/capture.py para servicio/bolsa, SIN congelamiento cambiario ni vinculación source_item_row
 // (enriquecimiento posterior desde la cotización). El costo/tarifa laboral se materializan en `validate`.
-CFG._add_activities = function (frm, item_code, activities) {
+CFG._add_activities = function (frm, item_code, activities, source_row) {
 	// Actividades de alcance (Quotation Scope Items): perfil profesional + horas estimadas (captura particular).
 	// El comportamiento económico (recurrencia/vigencia) NO se captura aquí: lo resuelve el motor económico
 	// existente al materializar en `validate` (sin que el vendedor lo decida manualmente).
+	// `source_row` (opcional): enlaza la actividad a su línea vendida (`Quotation Item.name`); se estampa en
+	// la EDICIÓN para dejar la pertenencia inequívoca. En el ALTA se omite (comportamiento idéntico al previo).
 	(activities || []).forEach((a) => {
 		frm.add_child("quotation_scope_items", {
 			item_code,
@@ -1046,6 +1149,7 @@ CFG._add_activities = function (frm, item_code, activities) {
 			estimated_hours: a.estimated_hours,
 			include_in_proposal: 1,
 			auto_generated: 0,
+			source_row: source_row || undefined,
 		});
 	});
 	frm.refresh_field("quotation_scope_items");
@@ -1070,24 +1174,23 @@ CFG._add_externals = function (frm, externals) {
 	frm.refresh_field("required_items");
 };
 
-// Plazo contractual (campo header existente `proposal_contract_term_months`): precarga el valor de la
-// propuesta o, si está vacío, el default de la Company (Proposal Settings). Editable por negociación. NO es
-// un campo nuevo ni toca el motor económico: el horizonte ya lee este campo (max con compromisos/labor).
-CFG._apply_term_default = function (frm, d) {
-	const current = cint(frm.doc.proposal_contract_term_months);
-	if (current > 0) {
-		d.set_value("contract_term_months", current);
-		return;
-	}
+// ADR-0041: la DURACIÓN INDIVIDUAL del componente se precarga desde el término PROPIO del Item (SKU
+// recurrente, `proposal_commitment_months` con `proposal_economic_behavior=recurring`). Los productos de
+// ENTREGA ÚNICA quedan VACÍOS (no adquieren duración artificial). NO hereda del plazo general (ahora
+// derivado/read-only): heredarlo induciría una duración inexistente y una dependencia circular con el plazo
+// general (que se calcula justamente como el máximo de estas duraciones).
+CFG._apply_term_default = function (frm, d, item_code) {
+	if (!item_code) return;
 	frappe.db
-		.get_value(
-			"Proposal Settings",
-			{ company: frm.doc.company },
-			"default_contract_term_months"
-		)
+		.get_value("Item", item_code, ["proposal_economic_behavior", "proposal_commitment_months"])
 		.then((r) => {
-			const def = cint((r.message || {}).default_contract_term_months);
-			if (def > 0) d.set_value("contract_term_months", def);
+			const m = r.message || {};
+			if (
+				(m.proposal_economic_behavior || "") === "recurring" &&
+				cint(m.proposal_commitment_months) > 0
+			) {
+				d.set_value("contract_term_months", cint(m.proposal_commitment_months));
+			}
 		});
 };
 CFG._write_contract_term = function (frm, d, row) {
@@ -1098,56 +1201,125 @@ CFG._write_contract_term = function (frm, d, row) {
 	// Con eso el motor distribuye INGRESO y COSTO EXTERNO de este componente sobre SU duración (ruta `is_distributed`,
 	// span = compromiso de la línea) sin alterar a las demás líneas. El plazo GENERAL del documento NO se
 	// sobrescribe al incorporar servicios: lo fija el encabezado del proyecto / el seed del servidor.
+	if (!row) return;
 	const term = cint(d.get_value("contract_term_months"));
-	if (!(term > 0) || !row) return;
-	const eco = {
-		proposal_commitment_months: term,
-		proposal_distribute_over_term: 1,
-		proposal_economic_behavior: "one_time",
+	if (term > 0) {
+		// Captura de duración individual: escribe la FIRMA del override del configurador.
+		const eco = {
+			proposal_commitment_months: term,
+			proposal_distribute_over_term: 1,
+			proposal_economic_behavior: "one_time",
+			proposal_billing_interval: "",
+			proposal_billing_interval_count: 0,
+			proposal_economic_state: "exception",
+		};
+		Object.keys(eco).forEach((k) => frappe.model.set_value(row.doctype, row.name, k, eco[k]));
+		return;
+	}
+	// Inc-14: capturar 0 o dejar vacío ELIMINA la duración individual y la línea vuelve a HEREDAR el plazo
+	// general de la propuesta (`proposal_contract_term_months`), que el motor re-deriva cuando la línea no
+	// declara compromiso ni comportamiento propio. Precaución: solo se retiran los overrides que introdujo
+	// ESTE configurador — su firma exacta (one_time DISTRIBUIDO marcado como `exception`). Si la línea tiene
+	// otra configuración económica legítima (recurrencia/facturación/compromiso propios), NO se toca nada.
+	const is_cfg_override =
+		(row.proposal_economic_state || "") === "exception" &&
+		cint(row.proposal_distribute_over_term) === 1 &&
+		(row.proposal_economic_behavior || "") === "one_time";
+	if (!is_cfg_override) return;
+	const revert = {
+		proposal_commitment_months: 0,
+		proposal_distribute_over_term: 0,
+		proposal_economic_behavior: "",
 		proposal_billing_interval: "",
 		proposal_billing_interval_count: 0,
-		proposal_economic_state: "exception",
+		proposal_economic_state: "",
 	};
-	Object.keys(eco).forEach((k) => frappe.model.set_value(row.doctype, row.name, k, eco[k]));
+	Object.keys(revert).forEach((k) =>
+		frappe.model.set_value(row.doctype, row.name, k, revert[k])
+	);
 };
 
 // --- Configurador de SERVICIO PROFESIONAL -----------------------------------------------------------
-CFG.capture_service = function (frm, item_code, item_name) {
+// Configurador COMERCIAL ÚNICO y adaptable (ADR-0038): un solo diálogo para producto, servicio profesional
+// y bolsa de horas, con secciones OPCIONALES (revelación progresiva). `opts.basis` ∈ {unit,total,hour} es el
+// PRESET inicial de base de precio (editable). Reutiliza íntegramente los componentes existentes (actividades,
+// insumos externos, resúmenes, reconcile de edición). No crea tablas/campos/endpoints. Q1/Q4: las actividades
+// son COSTO atribuido a la línea vendida (is_internal_cost_task=0), no ingreso. Q5: distingue precio
+// unitario/total/por-hora; la validación Σhoras aplica SOLO al modo «por hora» (bolsa).
+CFG.capture_service = function (frm, item_code, item_name, editCtx, opts) {
+	opts = opts || {};
 	const activities = [];
 	const externals = [];
 	const currency = frm.doc.currency || "";
+	// Encabezado de sección prominente (componente nativo HTML field): mayor tamaño/peso + separador.
+	const HEADER = (t) =>
+		`<div style="font-size:15px;font-weight:600;color:#1f272e;border-bottom:2px solid #d1d8dd;` +
+		`padding-bottom:6px;margin:12px 0 2px;">${frappe.utils.escape_html(t)}</div>`;
 	const d = new frappe.ui.Dialog({
-		title: __("Servicio profesional: {0}", [item_name || item_code]),
+		title: editCtx
+			? __("Configurar producto o servicio: {0}", [item_name || item_code])
+			: __("Agregar producto o servicio: {0}", [item_name || item_code]),
 		size: "large",
 		fields: [
-			{ fieldtype: "Section Break", label: __("Precio") },
+			{ fieldtype: "Section Break" },
+			{
+				fieldtype: "HTML",
+				fieldname: "h_commercial",
+				options: HEADER(__("Información comercial")),
+			},
+			// Modelo NATIVO ERPNext: importe = cantidad × precio unitario (sin selector de base de precio).
+			{ fieldtype: "Float", fieldname: "qty", label: __("Cantidad"), default: 1 },
+			{
+				fieldtype: "Data",
+				fieldname: "uom_display",
+				label: __("Unidad de medida"),
+				read_only: 1,
+			},
+			{ fieldtype: "Column Break" },
 			{
 				fieldtype: "Currency",
 				fieldname: "price",
-				label: currency
-					? __("Precio del servicio ({0})", [currency])
-					: __("Precio del servicio"),
+				label: currency ? __("Precio unitario ({0})", [currency]) : __("Precio unitario"),
 				description: __("Opcional; si se omite, toma el de la lista de precios."),
 			},
-			{ fieldtype: "Column Break" },
+			{
+				fieldtype: "Currency",
+				fieldname: "total_amount",
+				label: currency ? __("Importe total ({0})", [currency]) : __("Importe total"),
+				read_only: 1,
+				description: __("Calculado: cantidad × precio unitario."),
+			},
+			{ fieldtype: "Section Break" },
 			{
 				fieldtype: "Int",
 				fieldname: "contract_term_months",
 				label: __("Duración de este componente (meses)"),
 				description: __(
-					"Duración INDIVIDUAL de este servicio/bolsa: define SU calendario económico (ingresos y costos se distribuyen durante estos meses). Si se deja vacío, el componente usa el plazo general del proyecto. Independiente de la periodicidad de facturación."
+					"Duración INDIVIDUAL de este componente: define SU calendario económico (ingresos y costos se distribuyen durante estos meses). Si se deja vacío, usa el plazo general del proyecto. Independiente de la periodicidad de facturación."
 				),
 			},
-			{ fieldtype: "Section Break", label: __("Actividades (perfil profesional + horas)") },
+			{ fieldtype: "HTML", fieldname: "tax_note" },
+			{ fieldtype: "Section Break" },
+			{
+				fieldtype: "HTML",
+				fieldname: "h_activities",
+				options: HEADER(__("Actividades y esfuerzo laboral (opcional)")),
+			},
 			...CFG._activity_fields(frm),
 			// Section Break → el botón y el LISTADO de actividades ocupan el ancho completo (ambas columnas).
 			{ fieldtype: "Section Break" },
-			{ fieldtype: "Button", fieldname: "add_activity", label: __("Agregar actividad") },
+			{
+				fieldtype: "Button",
+				fieldname: "add_activity",
+				label: __("Agregar actividad / perfil"),
+			},
 			{ fieldtype: "HTML", fieldname: "activity_list" },
 			{ fieldtype: "HTML", fieldname: "hours_summary" },
+			{ fieldtype: "Section Break" },
 			{
-				fieldtype: "Section Break",
-				label: __("Insumos externos (equipos, capacitación, servicios…)"),
+				fieldtype: "HTML",
+				fieldname: "h_externals",
+				options: HEADER(__("Insumos externos (opcional)")),
 			},
 			// Reutiliza el configurador ÚNICO de insumos externos (modo collect): no duplica la captura.
 			{
@@ -1159,38 +1331,94 @@ CFG.capture_service = function (frm, item_code, item_name) {
 		],
 	});
 	const addFn = async () => {
+		// Modelo NATIVO: importe = cantidad × precio unitario. El configurador de ALTA captura todo
+		// (actividades + insumos); la EDICIÓN opera sobre el renglón guardado (name definitivo).
 		const act = CFG._collect_activity(d);
+		const basis = opts.basis || "total";
+		const qty = flt(d.get_value("qty")) || 1;
+		const rate = flt(d.get_value("price"));
+		if (basis === "hour") {
+			if (!(qty > 0) || !(rate > 0)) {
+				frappe.msgprint(__("Capture horas vendidas y tarifa por hora."));
+				return false;
+			}
+			// Bolsa de horas: Σ horas de perfiles == horas vendidas (incluye el perfil pendiente).
+			const assigned =
+				activities.reduce((s, p) => s + flt(p.estimated_hours), 0) +
+				(act ? flt(act.estimated_hours) : 0);
+			if (Math.abs(assigned - qty) > 0.001) {
+				const diff = assigned - qty;
+				frappe.msgprint({
+					title: __("Las horas de perfiles deben igualar las vendidas"),
+					message: __("Horas vendidas: {0} · Asignadas a perfiles: {1}. {2}", [
+						qty,
+						assigned,
+						diff > 0
+							? __("Excedente: {0} horas.", [diff])
+							: __("Faltante: {0} horas.", [-diff]),
+					]),
+					indicator: "red",
+				});
+				return false;
+			}
+		}
 		if (act) activities.push(act);
 		try {
-			// Línea de servicio NATIVA (en memoria): el evento nativo `item_code` puebla nombre/UdM/
-			// factor y el precio de lista. El precio capturado (opcional) prevalece; si se omite, se
-			// conserva el de lista. El comportamiento económico lo resuelve el motor económico en `validate`.
-			const row = CFG._claim_item_row(frm, { item_code, qty: 1 });
-			await frm.script_manager.trigger("item_code", row.doctype, row.name);
-			const price = flt(d.get_value("price"));
-			if (price) await frappe.model.set_value(row.doctype, row.name, "rate", price);
+			if (editCtx) {
+				// EDICIÓN (renglón GUARDADO, name definitivo): reemplaza SOLO las actividades comerciales e
+				// insumos de ESTE renglón (preserva PMO/sold_mirror/paquetes internos/frozen). Enlaces con
+				// `editCtx.row.name` (definitivo) → sobreviven al guardado.
+				const row = editCtx.row;
+				await frappe.model.set_value(row.doctype, row.name, "qty", qty);
+				if (rate) await frappe.model.set_value(row.doctype, row.name, "rate", rate);
+				CFG._write_contract_term(frm, d, row);
+				CFG._reconcile_commercial_activities(frm, row, activities);
+				CFG._reconcile_externals(frm, row, externals);
+			} else {
+				// ALTA: incorpora el renglón comercial + actividades + insumos. El evento nativo `item_code`
+				// puebla nombre/UdM/factor/precio de lista; el precio capturado (opcional) prevalece.
+				const row = CFG._claim_item_row(frm, { item_code, qty });
+				await frm.script_manager.trigger("item_code", row.doctype, row.name);
+				if (rate) await frappe.model.set_value(row.doctype, row.name, "rate", rate);
+				frm.refresh_field("items");
+				CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea
+				CFG._add_activities(frm, item_code, activities, row.name);
+				CFG._add_externals(
+					frm,
+					(externals || []).map((e) =>
+						Object.assign({}, e, { source_item_row: row.name })
+					)
+				);
+			}
 			frm.refresh_field("items");
-			CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea (no pisa el plazo general)
-			CFG._add_activities(frm, item_code, activities);
-			CFG._add_externals(frm, externals);
 			CFG._autofill_cost_center(frm);
+			await CFG._suggest_template(frm);
 		} catch (e) {
 			frappe.msgprint({
-				title: __("No se pudo agregar el servicio"),
+				title: editCtx
+					? __("No se pudo actualizar el producto o servicio")
+					: __("No se pudo agregar el producto o servicio"),
 				message: (e && e.message) || __("Revise los datos e intente de nuevo."),
 				indicator: "red",
 			});
 			return false;
 		}
-		// Sugerencia de plantilla: la dispara el handler nativo `item_code` (Inc-05, disparador único), ya
-		// ejecutado al incorporar la línea del servicio más arriba. No se invoca aquí (evita doble invocación).
 		frappe.show_alert({
-			message: __("Servicio agregado a la propuesta."),
+			message: editCtx
+				? __("Producto o servicio actualizado.")
+				: __("Producto o servicio agregado a la propuesta."),
 			indicator: "green",
 		});
 		return true;
 	};
-	CFG._wireConfigActions(frm, d, addFn);
+	if (editCtx) {
+		d.set_primary_action(__("Guardar cambios"), async () => {
+			if (await addFn()) d.hide();
+		});
+	} else {
+		CFG._wireConfigActions(frm, d, addFn);
+	}
+	// Captura de actividades e insumos: disponible en ALTA y en EDICIÓN (configurador completo en ambos).
 	d.fields_dict.add_activity.$input.on("click", () => {
 		const act = CFG._collect_activity(d);
 		if (!act) {
@@ -1203,25 +1431,87 @@ CFG.capture_service = function (frm, item_code, item_name) {
 		);
 		CFG._clear_activity(d);
 	});
-	// El botón abre el configurador ÚNICO de insumos externos en modo COLLECT: acumula en `externals`
-	// (el servicio los incorpora a `required_items` al agregarse) y re-renderiza el listado del servicio.
+	// El botón abre el configurador ÚNICO de insumos externos en modo COLLECT.
 	d.fields_dict.add_external.$input.on("click", () => {
 		CFG.captureExternals(frm, {
 			collect: externals,
 			onChange: () => CFG._render_external_list(d, externals),
 		});
 	});
+	// EDICIÓN: precarga la información existente del renglón (precio, cantidad, duración, actividades, insumos).
+	if (editCtx) {
+		const c = editCtx.context || {};
+		if (c.rate) d.set_value("price", c.rate);
+		if (c.qty) d.set_value("qty", c.qty);
+		(c.activities || []).forEach((a) => activities.push(a));
+		(c.externals || []).forEach((e) => externals.push(e));
+		// La duración INDIVIDUAL guardada define el resumen (duración/promedio). `set_value` puede resolver de
+		// forma asíncrona antes de que el diálogo esté renderizado; si el resumen se dibuja antes, leería 0 y
+		// mostraría «pendiente». Re-renderizamos al CONFIRMARSE el valor, con las actividades ya cargadas.
+		if (c.term) {
+			Promise.resolve(d.set_value("contract_term_months", c.term)).then(() =>
+				CFG._render_service_summary(frm, d, activities)
+			);
+		}
+	}
 	CFG._render_activity_list(d, "activity_list", activities, () =>
 		CFG._render_service_summary(frm, d, activities)
 	);
 	CFG._render_external_list(d, externals);
+	// Recupera el costo de referencia (unitario/total/moneda) de los insumos reabiertos (que llegan sin
+	// `cost`), por el mecanismo de costos existente. No habilita captura manual.
+	CFG._hydrateExternalCosts(frm, d, externals);
 	d.show();
-	CFG._apply_term_default(frm, d);
+	if (!editCtx) CFG._apply_term_default(frm, d, item_code); // en edición el plazo ya viene del renglón
 	CFG._wire_grade_status(frm, d);
+	// Unidad de medida del artículo: en edición, la del renglón; en alta, la stock_uom del maestro.
+	if (editCtx && editCtx.row) {
+		d.set_value("uom_display", editCtx.row.uom || "");
+	} else {
+		frappe.db
+			.get_value("Item", item_code, "stock_uom")
+			.then((r) => d.set_value("uom_display", (r.message || {}).stock_uom || ""));
+	}
+	// Importe total calculado (NO editable): cantidad × precio unitario; se actualiza al cambiar cualquiera.
+	const recomputeTotal = () =>
+		d.set_value("total_amount", flt(d.get_value("qty")) * flt(d.get_value("price")));
+	d.fields_dict.qty.df.onchange = recomputeTotal;
+	d.fields_dict.price.df.onchange = recomputeTotal;
+	recomputeTotal();
+	// Indicador de IVA según la configuración fiscal REAL de la cotización (sin hardcodear el tratamiento).
+	CFG._renderTaxNote(frm, d);
 	// Inc-09: recalcular el panel de horas al cambiar el plazo + render inicial.
 	d.fields_dict.contract_term_months.df.onchange = () =>
 		CFG._render_service_summary(frm, d, activities);
 	CFG._render_service_summary(frm, d, activities);
+};
+
+// Nota de IVA: refleja la configuración fiscal REAL de la cotización (impuestos aplicados + si están
+// incluidos en el precio, `included_in_print_rate`). No hardcodea tratamiento ni tasas.
+CFG._renderTaxNote = function (frm, d) {
+	const f = d.fields_dict.tax_note;
+	if (!f) return;
+	const taxes = frm.doc.taxes || [];
+	const tmpl = frm.doc.taxes_and_charges;
+	let text;
+	let bg = "#eef4fb";
+	let border = "#4a90d9";
+	if (!taxes.length && !tmpl) {
+		text = __("Sin impuestos configurados en la cotización: los precios se toman tal cual.");
+		bg = "#f6f7f9";
+		border = "#b0b8c1";
+	} else {
+		const inclusive = taxes.some((t) => t.included_in_print_rate);
+		const suf = tmpl ? " (" + tmpl + ")" : "";
+		text = inclusive
+			? __("Los precios INCLUYEN impuestos{0}.", [suf])
+			: __("Los precios NO incluyen impuestos; se agregan al total{0}.", [suf]);
+	}
+	f.$wrapper.html(
+		`<div style="font-size:11px;padding:6px 10px;border-radius:5px;margin:4px 0;` +
+			`background:${bg};border-left:3px solid ${border};color:#3a4658;">` +
+			`${frappe.utils.escape_html(text)}</div>`
+	);
 };
 
 // Etiqueta legible del origen del costo externo (espejo del `srclabel` del Print Format de rentabilidad).
@@ -1329,7 +1619,8 @@ CFG._render_external_list = function (d, externals) {
 				`<tr><td>${i + 1}</td><td>${frappe.utils.escape_html(
 					e.item
 				)}</td><td>${frappe.utils.escape_html(e.supplier || "—")}</td>` +
-				`<td class="text-right">${e.qty}</td>` +
+				`<td class="text-right"><input type="number" min="0" step="any" class="form-control input-xs" ` +
+				`style="width:72px;text-align:right;display:inline-block" data-qtyx="${i}" value="${e.qty}"></td>` +
 				`<td class="text-right">${unit}</td><td class="text-right">${total}</td>` +
 				`<td>${frappe.utils.escape_html(cur || "—")}</td>` +
 				`<td><button class="btn btn-xs btn-default" data-rmx="${i}">${__(
@@ -1356,6 +1647,31 @@ CFG._render_external_list = function (d, externals) {
 		externals.splice(cint($(this).attr("data-rmx")), 1);
 		CFG._render_external_list(d, externals);
 	});
+	// Cantidad editable del insumo (al incorporar y al editar): actualiza el modelo en memoria y recalcula el
+	// importe total de referencia = costo unitario × cantidad; re-renderiza. Al reconciliar fluye a `required_items`.
+	$w.find("[data-qtyx]").on("change", function () {
+		const idx = cint($(this).attr("data-qtyx"));
+		if (!externals[idx]) return;
+		const q = flt($(this).val()) || 1;
+		externals[idx].qty = q;
+		const c = externals[idx].cost;
+		if (c && c.unit != null) c.total = flt(c.unit) * q;
+		CFG._render_external_list(d, externals);
+	});
+};
+
+// Hidrata el costo de referencia (unitario/total/moneda) de insumos recuperados SIN costo, usando el
+// mecanismo de costos existente (`_fetchExtCost` → external_cost_preview). No habilita captura manual.
+CFG._hydrateExternalCosts = function (frm, d, externals) {
+	const pending = (externals || []).filter((e) => e && e.item && !e.cost);
+	if (!pending.length) return;
+	Promise.all(
+		pending.map((e) =>
+			CFG._fetchExtCost(frm, e.item, e.qty, e.uom).then((c) => {
+				e.cost = c || {};
+			})
+		)
+	).then(() => CFG._render_external_list(d, externals));
 };
 
 // Tarjetas de ACCIÓN de alta (presentación, secundaria). Tarjetas HORIZONTALES compactas repartidas a lo
@@ -1480,6 +1796,16 @@ CFG.captureExternals = function (frm, opts) {
 		// Aviso de costo + acción de incorporar + panel de insumos a incorporar (ancho completo).
 		{ fieldtype: "Section Break" },
 		{ fieldtype: "HTML", fieldname: "ext_cost_preview" },
+		{
+			fieldtype: "HTML",
+			fieldname: "ext_cost_source_note",
+			options:
+				`<div style="font-size:11px;color:#6b7684;margin:2px 0 4px;">` +
+				__(
+					"El costo proviene de la <b>lista de precios de compra</b> del artículo (fuente autorizada); no se captura un costo manual aquí. Para actualizarlo: modifica el <b>Item Price de compra</b> y luego, en la cotización, usa <b>«Sincronizar alcance desde catálogo → Costos externos»</b>."
+				) +
+				`</div>`,
+		},
 		{ fieldtype: "Button", fieldname: "add_external", label: __("Agregar a la lista") },
 		{ fieldtype: "HTML", fieldname: "external_list" },
 		// Opción COMPLEMENTARIA al FINAL (debajo del panel de insumos, antes del footer): alta de producto
@@ -1740,12 +2066,17 @@ CFG.captureExternals = function (frm, opts) {
 		return true;
 	};
 
-	// «Agregar y seleccionar otro» reabre ESTE configurador; «Regresar» cierra sin incorporar (vuelve al
-	// origen: la cotización o el diálogo de servicio que está debajo).
-	CFG._wireConfigActions(frm, d, addFn, {
-		reopen: () => CFG.captureExternals(frm, opts),
-		onReturn: () => {},
-	});
+	// Claridad de acciones (sin botones redundantes): el botón «Agregar a la lista» acumula el insumo tecleado
+	// en la lista (sin cerrar); la acción PRIMARIA CONFIRMA los insumos seleccionados (final). «Regresar»
+	// cierra sin incorporar (revela la cotización o el diálogo del producto que está debajo). Se retira la
+	// secundaria «Agregar y seleccionar otro» por ser equivalente a «Agregar a la lista».
+	d.set_primary_action(
+		collectMode ? __("Incorporar al producto") : __("Incorporar a la propuesta"),
+		async () => {
+			if (await addFn()) d.hide();
+		}
+	);
+	d.add_custom_action(__("Regresar"), () => d.hide());
 	CFG._render_external_list(d, externals);
 	d.show();
 	// Evitar que el selector de producto abra automáticamente su lista al iniciar el modal (el foco inicial
@@ -1760,119 +2091,8 @@ CFG.captureExternals = function (frm, opts) {
 };
 
 // --- Configurador de BOLSA DE HORAS -----------------------------------------------------------------
-CFG.capture_hours = function (frm, item_code, item_name) {
-	const profiles = [];
-	const currency = frm.doc.currency || "";
-	const d = new frappe.ui.Dialog({
-		title: __("Bolsa de horas: {0}", [item_name || item_code]),
-		size: "large",
-		fields: [
-			{ fieldtype: "Section Break", label: __("Comercial") },
-			{
-				fieldtype: "Float",
-				fieldname: "commercialized_hours",
-				label: __("Horas comercializadas"),
-				reqd: 1,
-			},
-			{ fieldtype: "Column Break" },
-			{
-				fieldtype: "Currency",
-				fieldname: "rate",
-				label: currency
-					? __("Tarifa comercial por hora ({0})", [currency])
-					: __("Tarifa comercial por hora"),
-				reqd: 1,
-			},
-			{
-				fieldtype: "Int",
-				fieldname: "contract_term_months",
-				label: __("Duración de este componente (meses)"),
-				description: __(
-					"Duración INDIVIDUAL de este servicio/bolsa: define SU calendario económico (ingresos y costos se distribuyen durante estos meses). Si se deja vacío, el componente usa el plazo general del proyecto. Independiente de la periodicidad de facturación."
-				),
-			},
-			{
-				fieldtype: "Section Break",
-				label: __("Composición de perfiles (horas estimadas de ejecución)"),
-			},
-			...CFG._activity_fields(frm),
-			// Section Break → el botón y el LISTADO de perfiles ocupan el ancho completo (ambas columnas).
-			{ fieldtype: "Section Break" },
-			{ fieldtype: "Button", fieldname: "add_activity", label: __("Agregar perfil") },
-			{ fieldtype: "HTML", fieldname: "activity_list" },
-		],
-	});
-	const addFn = async () => {
-		const act = CFG._collect_activity(d);
-		const hours = flt(d.get_value("commercialized_hours"));
-		const unit_rate = flt(d.get_value("rate"));
-		if (!(hours > 0) || !(unit_rate > 0)) {
-			frappe.msgprint(__("Capture horas comercializadas y tarifa."));
-			return false;
-		}
-		// Punto 13: la suma de horas asignadas a los PERFILES profesionales debe ser EXACTAMENTE igual a
-		// las horas comercializadas (ni excedente ni faltante). Se valida ANTES de incorporar (incluye el
-		// perfil pendiente en los campos, sin agregarlo aún para no perderlo ni duplicarlo). Las
-		// actividades internas de soporte (PMO) NO cuentan: no se capturan en este diálogo.
-		const assigned =
-			profiles.reduce((s, p) => s + flt(p.estimated_hours), 0) +
-			(act ? flt(act.estimated_hours) : 0);
-		if (Math.abs(assigned - hours) > 0.001) {
-			const diff = assigned - hours;
-			const detalle =
-				diff > 0
-					? __("Excedente: {0} horas.", [diff])
-					: __("Faltante: {0} horas.", [-diff]);
-			frappe.msgprint({
-				title: __("Las horas de perfiles deben igualar las comercializadas"),
-				message: __(
-					"Horas comercializadas: {0} · Asignadas a perfiles: {1}. {2} Ajuste la composición de perfiles y vuelva a intentar.",
-					[hours, assigned, detalle]
-				),
-				indicator: "red",
-			});
-			return false; // no cierra el diálogo ni pierde los perfiles capturados
-		}
-		if (act) profiles.push(act);
-		try {
-			// Línea de bolsa NATIVA: qty = horas comercializadas; el evento nativo `item_code` puebla
-			// nombre/UdM/factor; luego la tarifa comercial por hora prevalece sobre la de lista.
-			const row = CFG._claim_item_row(frm, { item_code, qty: hours });
-			await frm.script_manager.trigger("item_code", row.doctype, row.name);
-			await frappe.model.set_value(row.doctype, row.name, "rate", unit_rate);
-			frm.refresh_field("items");
-			CFG._write_contract_term(frm, d, row); // Inc-13: duración individual por línea (no pisa el plazo general)
-			CFG._add_activities(frm, item_code, profiles);
-			CFG._autofill_cost_center(frm);
-		} catch (e) {
-			frappe.msgprint({
-				title: __("No se pudo agregar la bolsa de horas"),
-				message: (e && e.message) || __("Revise los datos e intente de nuevo."),
-				indicator: "red",
-			});
-			return false;
-		}
-		// Sugerencia de plantilla: la dispara el handler nativo `item_code` (Inc-05, disparador único), ya
-		// ejecutado al incorporar la línea de la bolsa de horas más arriba. No se invoca aquí (evita doble).
-		frappe.show_alert({
-			message: __("Bolsa de horas agregada a la propuesta."),
-			indicator: "green",
-		});
-		return true;
-	};
-	CFG._wireConfigActions(frm, d, addFn);
-	d.fields_dict.add_activity.$input.on("click", () => {
-		const act = CFG._collect_activity(d);
-		if (!act) {
-			frappe.msgprint(__("Capture el perfil y las horas."));
-			return;
-		}
-		profiles.push(act);
-		CFG._render_activity_list(d, "activity_list", profiles);
-		CFG._clear_activity(d);
-	});
-	CFG._render_activity_list(d, "activity_list", profiles);
-	d.show();
-	CFG._apply_term_default(frm, d);
-	CFG._wire_grade_status(frm, d);
+// Wrapper de compatibilidad: bolsa de horas = base de precio POR HORA (qty = horas vendidas; validación
+// Σ perfiles == horas vendidas, específica de esta modalidad). Configurador ÚNICO (`capture_service`).
+CFG.capture_hours = function (frm, item_code, item_name, editCtx) {
+	return CFG.capture_service(frm, item_code, item_name, editCtx, { basis: "hour" });
 };

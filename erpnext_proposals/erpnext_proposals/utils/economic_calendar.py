@@ -316,9 +316,15 @@ def _scope_effort(doc, is_frozen: bool, scope_scale: float = 1.0, default_durati
 		# (`_distribute_over_months`). No usa ni exige los campos legacy de cronograma (si hay cronograma
 		# definido, se respeta sin cambios). Conserva horas y costo totales: el reparto preserva el total.
 		if not milestone and dur <= 0 and offset == 0:
-			# Inc-13: duración individual del componente de esta actividad; fallback al plazo general.
-			_comp_dur = _component_duration_days.get(row.get("item_code")) or default_duration_days
-			if _comp_dur > 0:
+			# ADR-0041 (independencia temporal entre componentes): la actividad sin cronograma propio se
+			# distribuye sobre la duración de SU componente (compromiso de la línea). Un componente COMERCIAL
+			# sin duración propia NO hereda el plazo general ni la duración de otro componente: su esfuerzo
+			# queda en Mes 0 (entrega única). SOLO la coordinación TRANSVERSAL interna (`is_internal_cost_task`,
+			# p. ej. PMO) abarca el plazo del proyecto (duración general derivada), por su naturaleza.
+			_comp_dur = _component_duration_days.get(row.get("item_code"))
+			if not _comp_dur and row.get("is_internal_cost_task"):
+				_comp_dur = default_duration_days
+			if _comp_dur and _comp_dur > 0:
 				dur = _comp_dur
 		# Sensibilidad de duración: reescalado temporal in-memory. El offset SIEMPRE escala; la duración solo
 		# escala si es positiva y la actividad no es un hito (piso 1 día). Horas y costo NO se tocan → las
@@ -703,6 +709,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 		economic_state="",
 		distribute=False,
 		source_row=None,
+		source_item_row=None,
 	):
 		grp = group_label(behavior)
 		step = _step_months(interval, count)
@@ -817,6 +824,12 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			"label": label,
 			"origin": origin,  # "sold" (Quotation Item) | "required" (Proposal Required Item)
 			"source_row": source_row,  # fila de origen (Proposal Required Item) para trazabilidad de compra
+			# ADR-0039/0040 · atribución APU: en una línea `required` external_input VINCULADA, el Quotation Item
+			# padre (`source_item_row`). El post-paso integra su costo externo al margen de ESE componente vendido.
+			"source_item_row": source_item_row,
+			"attributed_to": None,  # (sold) se rellena al recibir un insumo vinculado; (required) su componente padre
+			"attributed_external": 0.0,  # (sold) Σ costo externo de insumos vinculados integrados a este componente
+			"attributed_inputs": [],  # (sold) sub-ítems de trazabilidad de los insumos vinculados integrados
 			"qty": flt(qty),
 			"unit_price": unit_price,
 			"behavior": behavior,
@@ -937,6 +950,14 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 			row.get("frozen_cost_source"),
 			company,
 		)
+		# Vínculo de atribución APU: SOLO un insumo external_input NO-PMO (coordinación interna va aparte) con
+		# `source_item_row` hacia una línea vendida se integra a ESE componente. PMO (auto_generated), insumos
+		# independientes (sin `source_item_row`) y sold_mirror (ya omitido) conservan su tratamiento actual.
+		_attr_link = (
+			row.get("source_item_row")
+			if (row.get("requirement_kind") == "external_input" and not row.get("auto_generated"))
+			else None
+		)
 		_add_line(
 			row.item,
 			label,
@@ -954,6 +975,7 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 				row, row.item, is_frozen, company, "economic_behavior", "distribute_over_term"
 			),
 			source_row=row.name,
+			source_item_row=_attr_link,
 		)
 
 	# Costo laboral por periodo + trazabilidad: usa el reparto YA calculado por _scope_effort (fuente única).
@@ -988,11 +1010,48 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 	for g in groups.values():
 		g["count"] = len(g["lines"])
 
-	# Puente APU (descriptivo): margen DIRECTO de los componentes vendidos (Σ de sus márgenes) y el bloque de
-	# costos requeridos NO asignados. Identidad: sold_margin - unassigned_cost = margen operativo (los APU
-	# individuales no incluyen el pool no asignado; el puente explica esa diferencia sin frases sueltas).
+	# ── Atribución APU (ADR-0039/0040): insumos externos VINCULADOS → rentabilidad integrada del componente ──
+	# Un insumo external_input NO-PMO cuyo `source_item_row` apunta a una línea VENDIDA integra su costo externo
+	# al COSTO INTEGRADO y MARGEN de ESE componente (rentabilidad integrada por componente), y se EXCLUYE del
+	# pool de "no asignados". Es DESCRIPTIVO: NO se tocan `periods`/`totals` (margen global intacto), ni las sumas
+	# por grupo, ni `line.external`/proyección temporal/aprovisionamiento — solo se re-expresa el margen del
+	# componente vendido (el costo ya está contabilizado UNA vez en la línea requerida). Independientes (sin match)
+	# y PMO quedan como "no asignados"; sold_mirror ni entra. Reutiliza `source_item_row`; sin campos nuevos.
 	_all_lines = [line for g in groups.values() for line in g["lines"]]
-	_req_lines = [line for line in _all_lines if line["origin"] == "required"]
+	_sold_by_row = {
+		line["source_row"]: line for line in _all_lines if line["origin"] == "sold" and line.get("source_row")
+	}
+	for line in _all_lines:
+		if line["origin"] != "required" or not line.get("source_item_row"):
+			continue
+		parent = _sold_by_row.get(line["source_item_row"])
+		if not parent:
+			continue  # insumo independiente / sin componente vendido padre → permanece NO asignado
+		moved = flt(line["external"])
+		line["attributed_to"] = parent["source_row"]
+		line["attributed_to_label"] = parent["label"]
+		parent["attributed_external"] = flt(parent.get("attributed_external")) + moved
+		parent["attributed_inputs"].append(
+			{
+				"item_code": line["item_code"],
+				"label": line["label"],
+				"qty": line["qty"],
+				"external": moved,
+				"external_unit_cost": line.get("external_unit_cost"),
+				"external_source": line.get("external_source"),
+			}
+		)
+		parent["integrated_cost"] = flt(parent["integrated_cost"]) + moved
+		parent["margin"] = flt(parent["revenue"]) - flt(parent["integrated_cost"])
+		parent["margin_pct"] = (parent["margin"] / parent["revenue"] * 100.0) if parent["revenue"] else 0.0
+
+	# Puente APU (descriptivo): margen INTEGRADO de los componentes vendidos (Σ de sus márgenes, ya con sus
+	# insumos vinculados) y el bloque de costos requeridos NO asignados (solo independientes + PMO). Identidad:
+	# sold_margin - unassigned_cost = margen operativo (invariante: el costo vinculado se mueve de "no asignado"
+	# al componente, sin alterar el total; los external_input no aportan esfuerzo, por lo que el puente cuadra).
+	_req_lines = [
+		line for line in _all_lines if line["origin"] == "required" and not line.get("attributed_to")
+	]
 	apu = {
 		"sold_margin": sum(line["margin"] for line in _all_lines if line["origin"] == "sold"),
 		"unassigned_external": sum(line["external"] for line in _req_lines),
@@ -1004,7 +1063,18 @@ def _evaluate_doc(doc, *, term: int, scope_scale: float = 1.0, base_term: int | 
 	# Base financiable = costo de adquisición del CAPEX (nunca el precio de venta). El PRINCIPAL no es costo
 	# económico (ya está en `external`); solo entran interés + comisiones como `financial_cost`.
 	capex_external = groups["CAPEX"]["external"]
-	financing = _effective_financing(doc, capex_external, company, term)
+	# ADR-0041: la AMORTIZACIÓN del financiamiento usa la DURACIÓN PROPIA del CAPEX (el compromiso de sus
+	# líneas), NO el plazo general derivado. Así, agregar o quitar un servicio AJENO (que sí cambia el plazo
+	# general = max de compromisos) NO altera el número de cuotas del financiamiento. Reutiliza el campo
+	# existente `proposal_commitment_months` de la(s) línea(s) CAPEX; si ninguna lo declara, cae al plazo
+	# general (compatibilidad). No hay plazo financiero independiente ni campo nuevo.
+	_capex_term = max((cint(ln["commitment"]) for ln in groups["CAPEX"]["lines"]), default=0)
+	# Evaluación BASE (term == base_term): amortiza sobre la duración PROPIA del CAPEX (inmune a servicios
+	# ajenos). Escenario de SENSIBILIDAD de duración (term != base_term): usa el plazo del escenario, que es
+	# justamente la variable del análisis (el financiamiento es el único costo legítimamente dependiente del
+	# tiempo). No hay plazo financiero independiente; ambos salen de campos existentes.
+	_fin_term = term if term != base_term else (_capex_term or term)
+	financing = _effective_financing(doc, capex_external, company, _fin_term)
 
 	# Horizonte económico: el plazo contractual controla la RECURRENCIA (MRC) y el horizonte base; este se
 	# EXTIENDE solo por la ejecución (esfuerzo), NUNCA por el financiamiento. El financiamiento se ancla al
