@@ -64,7 +64,7 @@ class TestMulticurrencyADR0039(unittest.TestCase):
 				{"doctype": "Customer", "customer_name": CUST, "customer_group": cg, "territory": terr}
 			).insert(ignore_permissions=True)
 
-		# FX determinista USD->MXN = 20 (compra y venta), fecha antigua para cubrir hoy.
+		# FX determinista USD->MXN = FX (compra y venta), fecha antigua para cubrir hoy.
 		if not frappe.db.exists(
 			"Currency Exchange", {"from_currency": "USD", "to_currency": "MXN", "date": "2000-01-01"}
 		):
@@ -79,6 +79,40 @@ class TestMulticurrencyADR0039(unittest.TestCase):
 					"for_selling": 1,
 				}
 			).insert(ignore_permissions=True)
+		# El motor resuelve el FX de compra USD→MXN por la fecha de transacción (HOY), tomando el Currency
+		# Exchange más reciente ≤ esa fecha. El site fresco de CI puede tener OTRO registro USD→MXN (p. ej. 17)
+		# más reciente que el de 2000-01-01, y ese ganaría (causa del fallo: external=850=50x17, esperado
+		# 900=50x18). Se fija/actualiza un registro a HOY con FX para que sea el resuelto de forma determinista.
+		# No se toca el código operativo ni el resolver (que usa correctamente el tipo de cambio vigente).
+		_today = frappe.utils.today()
+		_ce_today = frappe.db.get_value(
+			"Currency Exchange", {"from_currency": "USD", "to_currency": "MXN", "date": _today}, "name"
+		)
+		if _ce_today:
+			# Existía: recordar su rate previo para restaurarlo en tearDownClass (NO se elimina).
+			cls._ce_today_name = _ce_today
+			cls._ce_today_created = False
+			cls._ce_today_prev_rate = frappe.db.get_value("Currency Exchange", _ce_today, "exchange_rate")
+			frappe.db.set_value("Currency Exchange", _ce_today, "exchange_rate", FX)
+		else:
+			# No existía: se crea temporalmente y se marca para ELIMINARLO en tearDownClass.
+			cls._ce_today_name = (
+				frappe.get_doc(
+					{
+						"doctype": "Currency Exchange",
+						"date": _today,
+						"from_currency": "USD",
+						"to_currency": "MXN",
+						"exchange_rate": FX,
+						"for_buying": 1,
+						"for_selling": 1,
+					}
+				)
+				.insert(ignore_permissions=True)
+				.name
+			)
+			cls._ce_today_created = True
+			cls._ce_today_prev_rate = None
 
 		for code, purchase in ((SELLM, 0), (BUYU, 1)):
 			if not frappe.db.exists("Item", code):
@@ -177,6 +211,14 @@ class TestMulticurrencyADR0039(unittest.TestCase):
 					frappe.delete_doc("Employee Grade", g, force=True, ignore_permissions=True)
 				except Exception:
 					pass
+		# Restaura el Currency Exchange temporal (a HOY): si lo creó este test, lo ELIMINA; si ya existía,
+		# restaura su exchange_rate previo. Deja el site como estaba antes de las pruebas.
+		_ce = getattr(cls, "_ce_today_name", None)
+		if _ce and frappe.db.exists("Currency Exchange", _ce):
+			if getattr(cls, "_ce_today_created", False):
+				frappe.delete_doc("Currency Exchange", _ce, force=True, ignore_permissions=True)
+			elif getattr(cls, "_ce_today_prev_rate", None) is not None:
+				frappe.db.set_value("Currency Exchange", _ce, "exchange_rate", cls._ce_today_prev_rate)
 		cleanup_fiscal_year(getattr(cls, "_fy", None))
 		frappe.db.commit()  # nosemgrep — limpieza de fixtures de test
 		super().tearDownClass()

@@ -99,10 +99,17 @@ class TestComponentLinkReconcile(unittest.TestCase):
 			TEMPLATE,
 			{"doctype": "Proposal Template", "template_name": TEMPLATE, "description": "t"},
 		)
+		# item_code duplicado en varias filas (prueba deliberada) → requiere el ajuste nativo
+		# `Selling Settings.allow_multiple_items` (0 en el site fresco de CI). Se habilita y se restaura.
+		cls._prev_ami = frappe.db.get_single_value("Selling Settings", "allow_multiple_items")
+		frappe.db.set_single_value("Selling Settings", "allow_multiple_items", 1)
 		frappe.db.commit()  # nosemgrep -- fixtures de test
 
 	@classmethod
 	def tearDownClass(cls):
+		frappe.db.set_single_value(
+			"Selling Settings", "allow_multiple_items", getattr(cls, "_prev_ami", 0) or 0
+		)
 		for dt, name in reversed(cls._docs):
 			if name and frappe.db.exists(dt, name):
 				frappe.delete_doc(dt, name, force=True, ignore_permissions=True)

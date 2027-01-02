@@ -28,6 +28,10 @@ class TestProposalVersioning(unittest.TestCase):
 		cls._setup_masters()
 		cls._created_fy = ensure_current_fiscal_year()
 		cls._extra = []  # Quotations creadas por tests B3 (limpieza en tearDownClass)
+		# La revisión regenera renglones que pueden repetir el mismo item → requiere el ajuste nativo
+		# `Selling Settings.allow_multiple_items` (0 en el site fresco de CI). Se habilita y se restaura.
+		cls._prev_ami = frappe.db.get_single_value("Selling Settings", "allow_multiple_items")
+		frappe.db.set_single_value("Selling Settings", "allow_multiple_items", 1)
 		cls.v1 = cls._make_submitted_rejected_quotation()
 		cls.v1_fresh = cls._make_submitted_rejected_quotation(suffix="_fresh")
 
@@ -66,6 +70,9 @@ class TestProposalVersioning(unittest.TestCase):
 					except Exception:
 						pass
 		# No Proposal Group DocType to clean up — proposal_group is now a Data field
+		frappe.db.set_single_value(
+			"Selling Settings", "allow_multiple_items", getattr(cls, "_prev_ami", 0) or 0
+		)
 		cleanup_fiscal_year(getattr(cls, "_created_fy", None))
 		super().tearDownClass()
 

@@ -86,10 +86,17 @@ class TestConfiguratorEditRoundtrip(unittest.TestCase):
 		_ensure_item(ITEM, cls.uom, is_sales=1)
 		_ensure_item(INSUMO, cls.uom, is_sales=0, is_purchase=1)
 		_ensure_template()
+		# `test_duplicate_item_code_links_unambiguous` usa el mismo item_code en varias filas → requiere el
+		# ajuste nativo `Selling Settings.allow_multiple_items` (0 en el site fresco de CI). Se habilita y se restaura.
+		cls._prev_ami = frappe.db.get_single_value("Selling Settings", "allow_multiple_items")
+		frappe.db.set_single_value("Selling Settings", "allow_multiple_items", 1)
 		frappe.db.commit()  # nosemgrep -- fixtures de test
 
 	@classmethod
 	def tearDownClass(cls):
+		frappe.db.set_single_value(
+			"Selling Settings", "allow_multiple_items", getattr(cls, "_prev_ami", 0) or 0
+		)
 		for dt, name in reversed(cls._docs):
 			if frappe.db.exists(dt, name):
 				frappe.delete_doc(dt, name, force=True, ignore_permissions=True)

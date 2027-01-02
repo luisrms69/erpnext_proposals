@@ -92,10 +92,18 @@ class TestContractTermDerivation(unittest.TestCase):
 		_ensure_item(IT_SVC, "one_time", cls.group)
 		_ensure_item(IT_PROD, "one_time", cls.group)
 		_ensure_item(IT_CAPEX, "infrastructure", cls.group, is_purchase=1)
+		# Estos escenarios usan el MISMO item en varias filas de la Quotation (prueba deliberada). El site fresco
+		# de CI tiene el ajuste nativo `Selling Settings.allow_multiple_items` en 0 → el insert fallaría. Se habilita
+		# explícitamente y se restaura el valor original en tearDownClass (no se debilita ninguna validación).
+		cls._prev_ami = frappe.db.get_single_value("Selling Settings", "allow_multiple_items")
+		frappe.db.set_single_value("Selling Settings", "allow_multiple_items", 1)
 		frappe.db.commit()  # nosemgrep -- fixtures de test
 
 	@classmethod
 	def tearDownClass(cls):
+		frappe.db.set_single_value(
+			"Selling Settings", "allow_multiple_items", getattr(cls, "_prev_ami", 0) or 0
+		)
 		for dt, name in reversed(cls._docs):
 			if frappe.db.exists(dt, name):
 				frappe.delete_doc(dt, name, force=True, ignore_permissions=True)
